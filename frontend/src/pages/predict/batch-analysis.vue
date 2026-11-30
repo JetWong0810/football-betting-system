@@ -191,8 +191,9 @@
               <view class="ico ico-doc"></view>
               <text class="art-n">{{ articleCount(it) }}</text>
             </view>
-            <view class="chat-icon" @tap.stop="openChat(it)">
+            <view class="chat-icon" :class="{ chatted: chattedSet[it.matchId] }" @tap.stop="openChat(it)">
               <view class="ico ico-chat"></view>
+              <view v-if="chattedSet[it.matchId]" class="chat-dot"></view>
             </view>
             <view class="predict-icon" @tap.stop="goPredict(it)">
               <view class="ico ico-trend"></view>
@@ -395,6 +396,17 @@ const status = ref('not_started')
 const loading = ref(true)
 const refreshing = ref(false)
 const items = ref([])
+const chattedSet = ref({})
+async function loadChatted(list) {
+  const ids = (list || []).map((x) => x.matchId).filter(Boolean)
+  if (!ids.length) return
+  try {
+    const r = await request({ url: '/api/predict/chat-stats/chatted', data: { ids: ids.join(',') } })
+    const m = {}
+    ;(r?.ids || []).forEach((id) => { m[id] = true })
+    chattedSet.value = m
+  } catch (e) { /* 标记失败不影响列表 */ }
+}
 const articleCounts = ref({})
 const articleCount = (it) => articleCounts.value[it.matchId] || 0
 async function loadArticleCounts(list) {
@@ -1523,6 +1535,7 @@ async function loadBatch(opts = {}) {
       }
     }
     items.value = list
+    loadChatted(list)
     loadArticleCounts(list)
     summary.value = data?.summary || { total: 0, upper: 0, lower: 0, neutral: 0 }
     if (status.value === 'finished') applySimSettlement()
@@ -1542,6 +1555,7 @@ async function refreshBatch() {
     const data = await fetchBatch(status.value)
     const list = data?.items || []
     items.value = list
+    loadChatted(list)
     loadArticleCounts(list)
     summary.value = data?.summary || { total: 0, upper: 0, lower: 0, neutral: 0 }
     if (status.value === 'finished') applySimSettlement()
@@ -1564,6 +1578,7 @@ onLoad(async (options) => {
 onShow(() => {
   if (!items.value.length) return
   loadNotesForItems(items.value)
+  loadChatted(items.value)
 })
 </script>
 
@@ -2114,6 +2129,9 @@ onShow(() => {
 .art-icon .ico { width: 28rpx; height: 28rpx; }
 .art-n { position: absolute; top: -10rpx; right: -10rpx; min-width: 26rpx; height: 26rpx; line-height: 26rpx; padding: 0 6rpx; box-sizing: border-box; text-align: center; border-radius: 13rpx; background: #7c3aed; color: #fff; font-size: 18rpx; font-weight: 600; }
 .chat-icon { display: flex; align-items: center; justify-content: center; width: 48rpx; height: 48rpx; margin-right: 10rpx; border-radius: 6rpx; border: 1rpx solid #99f6e4; background: #f0fdfa; color: #0f766e; flex-shrink: 0; }
+.chat-icon { position: relative; }
+.chat-icon.chatted { background: #0d9488; border-color: #0d9488; color: #fff; }
+.chat-dot { position: absolute; top: -6rpx; right: -6rpx; width: 14rpx; height: 14rpx; border-radius: 50%; background: #f59e0b; border: 2rpx solid #fff; }
 .chat-icon:active { opacity: 0.75; }
 .chat-icon .ico { width: 28rpx; height: 28rpx; }
 

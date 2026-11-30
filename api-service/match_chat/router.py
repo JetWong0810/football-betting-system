@@ -52,6 +52,15 @@ def verdict_stats(days: int = 14, user_id: int = Depends(require_auth)):
         raise HTTPException(status_code=503, detail=str(e))
 
 
+@router.get("/chat-stats/chatted")
+def chatted(ids: str = "", user_id: int = Depends(require_auth)):
+    """列表页标记哪些场次聊过: ids 为逗号分隔的 match_id。"""
+    try:
+        return {"ids": store.chatted_ids(user_id, [x for x in ids.split(",") if x.strip()])}
+    except store.ChatStoreUnavailable:
+        return {"ids": []}
+
+
 @router.get("/{match_id}/chat")
 def get_chat(match_id: str, user_id: int = Depends(require_auth)):
     try:

@@ -44,6 +44,22 @@ def list_messages(user_id: int, match_id: str, limit: int = 200) -> List[Dict[st
     return out
 
 
+def chatted_ids(user_id: int, match_ids: List[str]) -> List[str]:
+    """给定场次里, 该用户聊过(有消息)的 match_id。"""
+    ids = [str(x) for x in match_ids if x][:500]
+    if not ids:
+        return []
+    try:
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT DISTINCT match_id FROM match_chat_messages WHERE user_id=%s AND match_id IN ("
+                + ",".join(["%s"] * len(ids)) + ")", (user_id, *ids))
+            return [r["match_id"] for r in (cur.fetchall() or [])]
+    except Exception as e:  # noqa: BLE001
+        _wrap(e)
+
+
 def add_message(user_id: int, match_id: str, role: str, content: str, *,
                 verdict: Optional[dict] = None, sources: Optional[list] = None,
                 attachments_n: int = 0, web_used: bool = False, ctx_hash: Optional[str] = None) -> int:
