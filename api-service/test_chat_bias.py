@@ -68,6 +68,12 @@ def test_extract_verdict():
     assert v == {"ah": "下盘", "ou": "大球", "ah_s": "中等", "ou_s": "较明显"}, v
     body, v = extract_verdict("x\n[[V]] ah=上盘/随便; ou=无")           # 非法强度忽略, 方向仍保留
     assert v == {"ah": "上盘", "ou": "无"}, v
+    body, v = extract_verdict("正文\n[[V]] ah=上盘/中等; ou=不确定\n[[E]] ah=盘口:上盘,首发伤停:上盘,新闻:下盘,近期:中性; ou=战意:大球")
+    assert "[[E]]" not in body and "[[V]]" not in body and body == "正文", body
+    assert v["ev"]["ah"] == {"items": [["盘口", "上盘"], ["首发伤停", "上盘"], ["新闻", "下盘"], ["近期", "中性"]], "for": 2, "against": 1}, v
+    assert v["ev"]["ou"] == {"items": [["战意", "大球"]]}, v           # 最终不确定: 只记条目
+    body, v = extract_verdict("x\n[[V]] ah=下盘; ou=无\n[[E]] 乱写")
+    assert v == {"ah": "下盘", "ou": "无"} and "[[E]]" not in body, (body, v)
     body, v = extract_verdict("没有倾向的回复")
     assert v is None and body == "没有倾向的回复"
     body, v = extract_verdict("x\n[[V]] 格式不对")
