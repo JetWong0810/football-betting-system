@@ -161,6 +161,25 @@ WEB_ON_NOTE = """
 - 战意情报对总进球的影响没有回测,只能给方向和一句理由,不能给具体数值:主帅明确要保留进攻主力、赛前已定轮换前场→偏小;后防或门将轮换、或明确说"放开打"→偏大;双方都已无欲无求(这一条有积分榜回测支持,见【战意】块)→偏大;关键战、双方都输不起→不给方向。多条互相矛盾的消息不要叠加成"很有把握"。
 """
 
+_AF_ASK_RE = re.compile(r"首发|阵容|阵型|伤停|伤病|缺阵|停赛")
+_NEEDS_WEB_RE = re.compile(r"联网|搜索|新闻|情报|消息|发布会|发言|战意|天气|场地|裁判|赛程|疲劳|传闻|复出|预计|文章|分析师|媒体")
+
+
+def skip_web_for_af(text: str, secs: Dict[str, str], lu_res: Optional[Dict[str, Any]]) -> bool:
+    """只问首发/伤停、且 API-Football 已有官方首发和伤停数据时, 不必联网(联网又慢又费额度, 数据区更准)。
+    用户明确要联网/新闻/战意等、或官方首发还没公布(要查预计首发)时仍然联网。"""
+    t = text or ""
+    if not _AF_ASK_RE.search(t) or _NEEDS_WEB_RE.search(t):
+        return False
+    return bool(lu_res and lu_res.get("published") and secs.get("lineup") and secs.get("inj"))
+
+
+AF_NOWEB_NOTE = """
+## 本次没有联网
+用户只问首发/伤停,数据区已有 API-Football 的官方首发和伤停,本次不联网。只依据数据区回答;新闻、发布会发言、预计阵容、战意等数据区没有的内容不要补写,需要的话建议用户另问(或打开联网再问)。
+"""
+
+
 BD_LINE_NOTE = """
 ## 本场的北单数据(数据区【北单盘口】)
 - 这场同时有竞彩和北单。北单指北京单场「胜负过关」,让球线以数据区为准:都是 .5 的半球线、没有平局,不要说"北单让球一律是整数",也不要拿联网搜到的一般性规则去替代本场的线。
@@ -273,6 +292,7 @@ def _hist_messages(user_id: int, match_id: str) -> List[Dict[str, Any]]:
 def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]],
              web: bool = False, persist: bool = True) -> Iterator[Dict[str, Any]]:
     """产出事件 dict: status/delta/sources/verdict/done/error。"""
+    t_start = time.time()
     history = _hist_messages(user_id, match_id) if persist else []
     want: List[str] = []
     for t in [h["content"] for h in history if h["role"] == "user" and isinstance(h["content"], str)] + [text]:
@@ -392,6 +412,10 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         system += BD_NOTE
     if "bd" in want:
         system += BD_LINE_NOTE
+    if web and not bd and skip_web_for_af(text, secs, lu_res):
+        web = False
+        system += AF_NOWEB_NOTE
+        yield {"type": "status", "text": "已有官方首发和伤停数据,本次不联网"}
     if web:
         system += WEB_ON_NOTE
     elif _OU_RE.search(text or "") or any(_OU_RE.search(h["content"]) for h in history[-4:] if h["role"] == "user" and isinstance(h["content"], str)):
@@ -445,12 +469,14 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
             saved = True
         if usage.get("stop_reason") == "max_tokens":
             yield {"type": "notice", "text": "回答因长度上限被截断,点下方「继续」可接着生成,或缩小问题范围"}
+        logger.info("chat_turn match=%s web=%s sections=%s secs=%.1f chars=%d usage=%s", match_id, bool(web), ",".join(want),
+                    time.time() - t_start, len(clean or ""), {k: usage.get(k) for k in ("input_tokens", "output_tokens", "stop_reason") if k in usage})
         yield {"type": "done", "messageId": mid, "text": clean, "usage": usage}
     finally:
         # 客户端中途断开/停止: 保存已生成的部分,避免历史里只剩悬空的提问
         if persist and not saved and buf:
             partial = "".join(buf).strip()
-            if partial:
+            if len(partial) >= 40:                 # 只剩几个字符(如一个"##")的残片没有价值, 还会被当成模型自己的发言送回去
                 try:
                     store.add_message(user_id, match_id, "assistant", partial + "\n\n(回答被中断)",
                                       sources=sources, web_used=bool(sources), ctx_hash=ctx["hash"])

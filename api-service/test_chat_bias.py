@@ -80,6 +80,20 @@ def test_extract_verdict():
     assert v is None and "[[V]]" not in body
 
 
+def test_skip_web_for_af():
+    from match_chat.service import skip_web_for_af
+    secs = {"lineup": "x", "inj": "y"}
+    pub = {"ok": True, "published": True}
+    q = "请关联本场首发和伤停数据,说明双方首发阵容"
+    assert skip_web_for_af(q, secs, pub)
+    assert not skip_web_for_af(q, secs, {"ok": True, "published": False})       # 官方首发未公布: 还要联网查预计
+    assert not skip_web_for_af(q, {"lineup": "x"}, pub)                          # 没有伤停数据
+    assert not skip_web_for_af(q, secs, None)
+    assert not skip_web_for_af("请联网查本场首发和伤停", secs, pub)                # 用户明确要联网
+    assert not skip_web_for_af("首发伤停加上赛前新闻怎么看", secs, pub)
+    assert not skip_web_for_af("分析大小球", secs, pub)
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from database import get_db
 
 from . import edge
+from .edge import _f
 
 _BJ = timezone(timedelta(hours=8))
 
@@ -117,3 +118,44 @@ def verdict_report(days: int = 30) -> Dict[str, Any]:
             "settledOu": edge.tally(ou_rows), "ahByStrength": {k: edge.tally(rs) for k, rs in by_strength.items()}, "byEvidence": {k: edge.tally(rs) for k, rs in sorted(by_ev.items())}, "lineMove": clv, "pending": pending, "noSnapshot": no_snap,
             "note": "以倾向发出时的盘口/水位结算(半赢半输按 0.5 计命中,ROI 为每单位本金);lineMove=倾向发出后到终盘,盘口是否朝倾向方向走(favorable)。"
                     "只有部署该功能之后产生、带盘口快照的倾向才会被结算。", "detail": detail[-30:]}
+
+
+_HIT = {"全赢": "命中", "赢半": "命中", "输半": "未中", "全输": "未中", "走水": "走水", "走": "走水"}
+
+
+def verdict_cards(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """同赔列表页用: 每场的最新让球/大小球结论, 比赛有比分时按倾向发出时的盘口与水位结算。只读库。
+    返回字段: pick, strength, at, line(倾向所在队的让球数或大小球线), pickHome(让球), result(命中/未中/走水, 无比分或无快照为空), word。"""
+    from . import repository as store
+    latest = store.latest_verdicts(user_id, match_ids)
+    out: Dict[str, Dict[str, Any]] = {}
+    if not latest:
+        return out
+    with get_db() as conn:
+        cur = conn.cursor()
+        for mid, d in latest.items():
+            sc = _score(cur, mid)
+            card: Dict[str, Any] = {}
+            for k, v in d.items():
+                snap = v.get("snap") or {}
+                item: Dict[str, Any] = {"pick": v["pick"], "strength": v.get("strength"), "at": v.get("at")}
+                line = _f(snap.get("line"))
+                if k == "ah" and v["pick"] in ("上盘", "下盘") and line is not None and line != 0:
+                    pick_home = (v["pick"] == "上盘") == (line > 0)          # snap 盘口正=主让
+                    item["pickHome"] = pick_home
+                    item["line"] = -line if pick_home else line             # 倾向所在队的让球数(负=让球, 正=受让)
+                    if sc is not None:
+                        res = edge.settle_ah(v["pick"], line, snap.get("home"), snap.get("away"), sc[0], sc[1])
+                        if res:
+                            item["word"], item["result"] = res["word"], _HIT.get(res["word"])
+                elif k == "ou" and v["pick"] in ("大球", "小球") and line is not None:
+                    item["line"] = line
+                    if sc is not None:
+                        res = edge.settle_ou(v["pick"], line, snap.get("over"), snap.get("under"), sc[0], sc[1])
+                        if res:
+                            item["word"], item["result"] = res["word"], _HIT.get(res["word"])
+                card[k] = item
+            if sc is not None:
+                card["score"] = f"{sc[0]}-{sc[1]}"
+            out[mid] = card
+    return out

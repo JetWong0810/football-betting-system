@@ -56,7 +56,9 @@ def verdict_stats(days: int = 14, user_id: int = Depends(require_auth)):
 def chatted(ids: str = "", user_id: int = Depends(require_auth)):
     """列表页标记哪些场次聊过: ids 为逗号分隔的 match_id。"""
     try:
-        return {"ids": store.chatted_ids(user_id, [x for x in ids.split(",") if x.strip()])}
+        mids = [x for x in ids.split(",") if x.strip()]
+        from .report import verdict_cards
+        return {"ids": store.chatted_ids(user_id, mids), "verdicts": verdict_cards(user_id, mids)}
     except store.ChatStoreUnavailable:
         return {"ids": []}
 

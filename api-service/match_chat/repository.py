@@ -60,6 +60,37 @@ def chatted_ids(user_id: int, match_ids: List[str]) -> List[str]:
         _wrap(e)
 
 
+def latest_verdicts(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """每场比赛、让球和大小球各自"最近一次给出方向(含不确定)"的结论, 附发出时的盘口快照。
+    某一轮没讨论某一项(写成无)不会冲掉之前的结论。返回 {match_id: {"ah": {...}, "ou": {...}}}。"""
+    ids = [str(x) for x in match_ids if x][:500]
+    if not ids:
+        return {}
+    try:
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id, match_id, verdict_json, created_at FROM match_chat_messages WHERE user_id=%s AND role='assistant' "
+                "AND verdict_json IS NOT NULL AND match_id IN (" + ",".join(["%s"] * len(ids)) + ") ORDER BY id",
+                (user_id, *ids))
+            rows = list(cur.fetchall() or [])
+    except Exception as e:  # noqa: BLE001
+        _wrap(e)
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        try:
+            v = json.loads(r["verdict_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        at = r["created_at"].strftime("%m-%d %H:%M") if r.get("created_at") else None
+        for k, ok in (("ah", ("上盘", "下盘", "不确定")), ("ou", ("大球", "小球", "不确定"))):
+            if v.get(k) in ok:
+                snap = (v.get("snap") or {}).get(k) or {}
+                out.setdefault(str(r["match_id"]), {})[k] = {
+                    "pick": v[k], "strength": v.get(k + "_s"), "at": at, "snap": snap, "msgId": r["id"]}
+    return out
+
+
 def add_message(user_id: int, match_id: str, role: str, content: str, *,
                 verdict: Optional[dict] = None, sources: Optional[list] = None,
                 attachments_n: int = 0, web_used: bool = False, ctx_hash: Optional[str] = None) -> int:

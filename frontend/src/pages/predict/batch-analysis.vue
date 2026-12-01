@@ -282,6 +282,17 @@
             <text class="ol-move" :class="moveClass(jcOdds(it))">{{ moveLabel(jcOdds(it)) }}</text>
           </view>
 
+          <!-- 聊天里 AI 最近一次给出的让球/大小球倾向(比赛有比分后按倾向发出时的盘口结算) -->
+          <view class="row-ai" v-if="aiCard(it)">
+            <text class="ai-lab">AI倾向</text>
+            <view v-for="seg in aiSegs(it)" :key="seg.k" class="ai-seg">
+              <text class="ai-k">{{ seg.k }}</text>
+              <text class="ai-v" :class="{ none: seg.none }">{{ seg.text }}</text>
+              <text v-if="seg.res" class="ai-res" :class="seg.cls">{{ seg.res }}</text>
+            </view>
+            <text class="ai-at">{{ aiCard(it).at }}</text>
+          </view>
+
           <view class="row-detail" @tap="openSimilar(it)">
             <view class="spf-stat" v-if="spfStats(it.f6).total">
               <text class="r-win">{{ spfCountLab(it).win }} {{ spfStats(it.f6).win }}</text>
@@ -397,6 +408,33 @@ const loading = ref(true)
 const refreshing = ref(false)
 const items = ref([])
 const chattedSet = ref({})
+const aiMap = ref({})
+function aiCard(it) {
+  const c = aiMap.value[it?.matchId]
+  return c && (c.ah || c.ou) ? { ...c, at: [c.ah, c.ou].filter(Boolean).map((x) => x.at).sort().pop() } : null
+}
+function fmtHc(n) {
+  if (n == null) return ''
+  const v = Math.round(Number(n) * 100) / 100
+  return v === 0 ? '0' : (v > 0 ? '+' : '') + v
+}
+function aiSegs(it) {
+  const c = aiMap.value[it?.matchId] || {}
+  const out = []
+  const tail = (x) => (x.strength ? '·' + x.strength : '')
+  const resOf = (x) => (x.result ? { res: x.result, cls: x.result === '命中' ? 'hit' : x.result === '未中' ? 'miss' : 'push' } : {})
+  if (c.ah) {
+    const x = c.ah
+    if (x.pickHome == null) out.push({ k: '让球', text: x.pick, none: x.pick === '不确定' })
+    else out.push({ k: '让球', text: `${x.pick} ${x.pickHome ? it.homeTeam?.name : it.awayTeam?.name} ${fmtHc(x.line)}${tail(x)}`, ...resOf(x) })
+  }
+  if (c.ou) {
+    const x = c.ou
+    if (x.line == null || x.pick === '不确定') out.push({ k: '大小球', text: x.pick, none: x.pick === '不确定' })
+    else out.push({ k: '大小球', text: `${x.pick} ${x.line}${tail(x)}`, ...resOf(x) })
+  }
+  return out
+}
 async function loadChatted(list) {
   const ids = (list || []).map((x) => x.matchId).filter(Boolean)
   if (!ids.length) return
@@ -405,6 +443,7 @@ async function loadChatted(list) {
     const m = {}
     ;(r?.ids || []).forEach((id) => { m[id] = true })
     chattedSet.value = m
+    aiMap.value = r?.verdicts || {}
   } catch (e) { /* 标记失败不影响列表 */ }
 }
 const articleCounts = ref({})
@@ -1928,6 +1967,23 @@ onShow(() => {
   .ac-sep { color: #cbd5e1; }
   .ac-hit { margin-left: auto; color: #059669; font-weight: 600; font-size: 22rpx; }
   .ac-miss { margin-left: auto; color: #dc2626; font-weight: 600; font-size: 22rpx; }
+}
+
+.row-ai {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8rpx 16rpx;
+  margin: 6rpx 0 4rpx; padding: 8rpx 12rpx;
+  background: #f0fdfa; border-radius: 6rpx; font-size: 22rpx; color: #334155;
+  .ai-lab { font-size: 20rpx; color: #0f766e; font-weight: 700; }
+  .ai-seg { display: flex; align-items: center; gap: 6rpx; }
+  .ai-k { color: #94a3b8; }
+  .ai-v { font-weight: 600; color: #0f172a; &.none { color: #94a3b8; font-weight: 500; } }
+  .ai-res {
+    padding: 0 8rpx; border-radius: 6rpx; font-size: 20rpx; font-weight: 600;
+    &.hit { color: #059669; background: #d1fae5; }
+    &.miss { color: #dc2626; background: #fee2e2; }
+    &.push { color: #64748b; background: #e2e8f0; }
+  }
+  .ai-at { margin-left: auto; font-size: 20rpx; color: #94a3b8; }
 }
 
 .row-odds {
