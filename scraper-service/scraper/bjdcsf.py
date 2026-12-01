@@ -67,6 +67,13 @@ def match_sfgg(live: Dict[str, Any], rows: List[Dict[str, Any]]) -> Optional[Dic
     away = (live.get("away_team_name") or "").strip()
     date = str(live.get("match_date") or "")[:10]
     cands = [r for r in rows if _team_hit(home, r["home"])]
+    if not cands and date:
+        # 两个站点对同一支球队的译名可能不同(浦项制铁/浦项铁人, 北京国安/北京FC): 主队对不上时,
+        # 用同一天、客队名一致且唯一的一行兜底; 同一天同一客队出现不止一行就不猜
+        away_hit = [r for r in rows if r.get("gdate") == date and _team_hit(away, r["away"])]
+        if len(away_hit) == 1:
+            return away_hit[0]
+        return None
     if date:
         dated = [r for r in cands if r.get("gdate") == date]
         if dated:
