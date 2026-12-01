@@ -830,10 +830,10 @@ def render_text(it: Dict[str, Any], pred: Optional[Dict[str, Any]], arts: Option
     return "\n".join(L)
 
 
-_HEAD_KEY = (("比赛", "id"), ("盘口", "odds"), ("欧赔", "odds"), ("大小球", "odds"), ("其他公司", "odds"), ("水位参考", "odds"), ("赢盘基准", "odds"), ("市场先验", "odds"), ("最优价", "odds"), ("历史信号", "odds"), ("同盘口水位", "odds"), ("同盘口历史", "odds"), ("历史同赔", "f6"), ("七因子", "pred"), ("公众号文章", "arts"), ("伤停", "inj"), ("官方首发", "lineup"), ("战意", "odds"), ("裁判", "ref"), ("近期总进球", "recent"), ("客场旅途", "recent"),
+_HEAD_KEY = (("比赛", "id"), ("盘口", "odds"), ("欧赔", "odds"), ("大小球", "odds"), ("其他公司", "odds"), ("水位参考", "odds"), ("赢盘基准", "odds"), ("市场先验", "odds"), ("最优价", "odds"), ("历史信号", "odds"), ("同盘口水位", "odds"), ("同盘口历史", "odds"), ("历史同赔", "f6"), ("七因子", "pred"), ("公众号文章", "arts"), ("伤停", "inj"), ("官方首发", "lineup"), ("战意", "odds"), ("裁判", "ref"), ("北单盘口", "bd"), ("近期总进球", "recent"), ("客场旅途", "recent"),
              ("交锋历史", "h2h"), ("赛前联赛积分", "recent"), ("主队近期战绩", "recent"), ("客队近期战绩", "recent"), ("未来赛程", "recent"), ("赛程密度", "recent"))
 SECTION_LABEL = {"odds": "盘口赔率", "f6": "历史同赔", "pred": "七因子预测", "h2h": "交锋历史",
-                 "recent": "近期战绩与赛程", "arts": "关联文章", "inj": "伤停", "lineup": "官方首发", "ref": "裁判"}
+                 "recent": "近期战绩与赛程", "arts": "关联文章", "inj": "伤停", "lineup": "官方首发", "ref": "裁判", "bd": "北单盘口"}
 
 
 def split_sections(text: str) -> Dict[str, str]:
@@ -847,6 +847,62 @@ def split_sections(text: str) -> Dict[str, str]:
         if key:
             out.setdefault(key, []).append(line)
     return {k: "\n".join(v).strip() for k, v in out.items()}
+
+
+def _hc_word(x: Optional[float]) -> str:
+    """让球线(正=主受让, 负=主让, 与系统标准一致)的文字。"""
+    if x is None:
+        return "无"
+    if abs(x) < 1e-9:
+        return "平手"
+    v = ("%g" % abs(x))
+    return f"主让{v}球" if x < 0 else f"主受让{v}球"
+
+
+def render_beidan(match_id: str, it: Dict[str, Any]) -> str:
+    """【北单盘口】: 北京单场「胜负过关」让球线(500.com 胜负过关页, 由抓取循环定时写入), 对照竞彩让球与亚盘。
+    库里只有北单的让球线, 没有北单 SP/奖池; 反向/1.5 是系统标记, 没有回测。"""
+    from zgzcw_cache import _open_hc, is_beidan_deep, is_beidan_flip, split_asian_blob
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT asian_json FROM jczq_fenxi_cache WHERE match_id=%s", (match_id,))
+        r = cur.fetchone() or {}
+    companies, bd = split_asian_blob(r.get("asian_json"))
+    rq = _open_hc(bd)
+    if rq is None:
+        return ("\n【北单盘口】本场暂时没有北单让球线(北单未开售本场,或球队名没对应上)。"
+                "没有的数据不要编造,也不要用联网搜到的一般规则代替本场的线。")
+    def num(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+    jc = num(it.get("handicap"))
+    ah_o, ah_c = num(it.get("ahHandicapOpen")), num(it.get("ahHandicapClose"))
+    L = ["\n【北单盘口】北京单场「胜负过关」让球线(来自 500.com 胜负过关页;与竞彩让球胜平负不是同一个玩法;"
+         "本系统抓到的北单线都是 .5 的半球线,所以没有平局这一结果)",
+         f"- 北单让球线: {_hc_word(rq)}(rq={rq:+g},正=主受让、负=主让)",
+         f"- 竞彩让球(整数): {_hc_word(jc)}" + (f"(handicap={jc:+g})" if jc is not None else "")]
+    if ah_o is not None or ah_c is not None:
+        L.append(f"- 亚盘(Bet365): 初盘 {_hc_word(ah_o)} → 终/即时盘 {_hc_word(ah_c)}")
+    if is_beidan_flip(jc, rq):
+        L.append("- 系统标记【北单反向】: 竞彩让球与北单让球方向相反(一边主让,一边主受让)")
+    elif jc is not None and abs(jc) > 1e-9:
+        L.append("- 竞彩让球与北单让球方向一致,没有【北单反向】标记")
+    if ah_c is not None and abs(ah_c) > 1e-9 and abs(rq) > 1e-9:
+        same = (ah_c > 0) == (rq > 0)
+        L.append(f"- 北单线与亚盘终盘方向{'一致' if same else '相反'};北单线比亚盘终盘"
+                 f"{'偏向主队' if rq < ah_c else '偏向客队'} {abs(rq - ah_c):g} 球(以主队让球为正向对比)")
+    elif ah_c is not None and abs(rq) > 1e-9:
+        L.append(f"- 亚盘终盘是平手,北单线是{_hc_word(rq)}")
+    opens = [abs(h) for h in (_open_hc(c) for c in companies if "北单" not in str(c.get("bookmaker") or "")) if h is not None]
+    if abs(abs(rq) - 1.5) < 1e-6 and opens:
+        n075 = sum(1 for h in opens if abs(h - 0.75) < 1e-6)
+        flag = "触发" if is_beidan_deep(companies, bd) else "未触发"
+        L.append(f"- 系统标记【北单1.5】{flag}: 北单线绝对值 1.5,其他公司初盘里 0.75 的占 {n075}/{len(opens)}(规则: 占比 ≥30%)")
+    L.append("- 说明: 本系统只存北单的让球线,没有北单 SP(赔率)和奖池资金数据,不能据此分析北单赔率或资金流向;"
+             "上面两个标记是系统注释,本对话里没有它们的回测结果,不能单独当作方向依据。")
+    return "\n".join(L)
 
 
 def build_context(match_id: str) -> Dict[str, Any]:
@@ -894,7 +950,12 @@ def build_context(match_id: str) -> Dict[str, Any]:
         lu_text = render_lu(match_id, it["homeTeam"]["name"], it["awayTeam"]["name"])
     except Exception:  # noqa: BLE001
         logger.exception("首发渲染失败 %s", match_id)
-    text = render_text(it, pred, arts) + market_text + form_text + inj_text + lu_text + ref_text
+    bd_text = ""
+    try:
+        bd_text = render_beidan(match_id, it)
+    except Exception:  # noqa: BLE001  北单块失败不影响聊天
+        logger.exception("北单块渲染失败 %s", match_id)
+    text = render_text(it, pred, arts) + market_text + form_text + inj_text + lu_text + ref_text + bd_text
     f6 = it.get("f6") or {}
     summary = {
         "asian": mk["asian"], "euro": mk["euro"], "ou": mk["ou"], "ticks": mk["ticks"],
