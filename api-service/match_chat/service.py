@@ -82,6 +82,7 @@ _SEC_RE = {
     "ref": re.compile(r"裁判|主裁|执法|吹罚|判罚"),
     "bd": re.compile(r"北单|胜负过关|北京单场"),
     "review": re.compile(r"复盘|赛后|为什么错|为何错|错在|哪里错|对错|没中|未中"),
+    "live": re.compile(r"实时|滚球|当前比分|现在.{0,6}(怎么样|如何|形势|比分|分钟)|进行到|赛中|场上形势|(上|下)半场(怎么|如何|形势)"),
 }
 
 
@@ -178,6 +179,16 @@ def skip_web_for_af(text: str, secs: Dict[str, str], lu_res: Optional[Dict[str, 
 AF_NOWEB_NOTE = """
 ## 本次没有联网
 用户只问首发/伤停,数据区已有 API-Football 的官方首发和伤停,本次不联网。只依据数据区回答;新闻、发布会发言、预计阵容、战意等数据区没有的内容不要补写,需要的话建议用户另问(或打开联网再问)。
+"""
+
+
+LIVE_NOTE = """
+## 本场正在进行(数据区【实时数据】)
+- 先说明数据抓取时间、当前比分和分钟,再分析;以【实时数据】为准,赛前块(盘口、首发、近期战绩等)是开赛前的状态,不要把它们说成"现在"。
+- 滚球亚盘线是对整场最终比分的让球(已含当前比分),负=主让;滚球大小球线含已进球数。不要把滚球线和赛前盘口线直接相减当作"盘口移动"。
+- 技术统计是累计值、盘口是接口当前值,没有逐分钟历史;不要说"某分钟时的射门/盘口",只能说"目前累计"。数据区标了"盘口过期/水位失衡"时,不要给买点或公平价,只能说盘口数据不可靠。
+- 比赛过程只用数据区里有的事件和统计解释走势(谁在压制、有没有红牌、射门和 xG 与比分是否一致);没有的(换人原因、伤退、场上战术)不要编造。
+- 这是比赛进行中的分析:想给倾向时写成"滚球倾向"并标明基于当前比分和分钟;[[V]] 行照常输出即可(系统会把开赛后发出的倾向单独标记,不计入赛前倾向的命中率)。
 """
 
 
@@ -355,7 +366,7 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     # 实时抓取: 用户明确要求, 或已关联盘口且临近开赛数据已滞后(自动)
     refresh = None
     reason = None
-    if wants_refresh(text) and "review" not in want:        # 复盘时比赛已结束, 不需要再抓盘口
+    if wants_refresh(text) and "review" not in want and "live" not in want:        # 复盘/实时分析时抓赛前盘口没有意义(开赛后的滚球变动会被剔除)
         reason = "正在抓取最新盘口赔率(约 15-30 秒)…"
     elif "odds" in want:
         try:
@@ -384,7 +395,14 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         except Exception as e:  # noqa: BLE001
             logger.warning("北单数据页抓取异常 %s: %s", match_id, e)
             fenxi = {"ok": False, "reason": "error"}
-    if {"inj", "lineup", "ref", "review"} & set(want) or "odds" in want:
+    if "review" not in want and "live" not in want:         # 本场正在进行时自动带上实时数据(否则模型不知道比分和场上情况)
+        try:
+            from api_football import live_now as _ln
+            if _ln.in_progress(match_id):
+                want.append("live")
+        except Exception:  # noqa: BLE001
+            pass
+    if {"inj", "lineup", "ref", "review", "live"} & set(want) or "odds" in want:
         try:
             from api_football import ai_mapping
             from api_football.mapping import mapped_ids
@@ -394,6 +412,28 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
                     yield {"type": "status", "text": "已对应到 API-Football"}
         except Exception as e:  # noqa: BLE001  对应不上不影响聊天
             logger.warning("即时映射异常 %s: %s", match_id, e)
+    live_res = None
+    if "live" in want:
+        try:                                                  # 还没开球就没有实时数据, 不请求接口也不带这一块
+            from api_football.injuries import _kickoff as _ko_
+            _k = _ko_(match_id)
+            if _k and _k > time.time():
+                want.remove("live")
+        except Exception:  # noqa: BLE001
+            pass
+    if "live" in want:
+        yield {"type": "status", "text": "正在获取实时数据(比分、技术统计、滚球盘口)…"}
+        try:
+            from api_football import live_now as _ln
+            live_res = _ln.fetch(match_id)
+        except Exception as e:  # noqa: BLE001  取不到也要回答, 只是没有实时数据
+            logger.warning("实时数据抓取异常 %s: %s", match_id, e)
+            live_res = {"ok": False, "reason": "error"}
+        if live_res.get("ok"):
+            fx_ = live_res["fx"]
+            yield {"type": "status", "text": f"实时数据已更新({fx_['fixture']['status'].get('elapsed') or 0}' {(fx_.get('goals') or {}).get('home')}-{(fx_.get('goals') or {}).get('away')})"}
+        else:
+            yield {"type": "status", "text": "没有取到实时数据"}
     inj_res = None
     if "inj" in want:
         try:
@@ -457,6 +497,12 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     ctx = build_context(match_id)
     if refresh is not None and "odds" not in want:
         want.append("odds")
+    if "live" in want:
+        try:
+            from api_football import live_now as _ln
+            ctx["sections"]["live"] = _ln.render(live_res, ctx["home"], ctx["away"])
+        except Exception:  # noqa: BLE001
+            logger.exception("实时数据渲染失败 %s", match_id)
     if "review" in want:
         try:
             from api_football import review as af_review
@@ -493,6 +539,8 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         system += COMP_NOTE
     if "赛后过程数据" in body:
         system += REVIEW_NOTE
+    if "【实时数据】" in body and "【赛后过程数据】" not in body:
+        system += LIVE_NOTE
     if "bd" in want:
         system += BD_LINE_NOTE
     if web and skip_web_for_af(text, secs, lu_res):

@@ -92,6 +92,36 @@ def window_matches(now: Optional[float] = None) -> List[Dict[str, Any]]:
         return list(cur.fetchall())
 
 
+def save_one(cur, match_id: str, fid: int, f: Dict[str, Any], o: Optional[Dict[str, Any]]) -> Tuple[int, int]:
+    """写一条快照 + 事件(去重)。返回 (新增快照数, 新增事件数)。后台记录和聊天按需抓取共用。"""
+    st = f["fixture"]["status"]
+    g = f.get("goals") or {}
+    ah, ou = (o or {}).get("ah"), (o or {}).get("ou")
+    cur.execute(
+        """INSERT IGNORE INTO af_live_snapshots
+           (match_id, af_fixture_id, odds_updated_at, status, elapsed, goals_home, goals_away,
+            ah_line, ah_home, ah_away, ou_line, ou_over, ou_under, odds_json, stats_json)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (match_id, fid, (o or {}).get("update", ""), st.get("short"), st.get("elapsed"), g.get("home"), g.get("away"),
+         ah[0] if ah else None, ah[1] if ah else None, ah[2] if ah else None,
+         ou[0] if ou else None, ou[1] if ou else None, ou[2] if ou else None,
+         json.dumps(o["raw"], ensure_ascii=False) if o else None,
+         json.dumps(parse_stats(f), ensure_ascii=False)))
+    rows = cur.rowcount
+    n_ev = 0
+    for e in f.get("events") or []:
+        tm, pl, asst = e.get("team") or {}, e.get("player") or {}, e.get("assist") or {}
+        t = e.get("time") or {}
+        cur.execute(
+            """INSERT IGNORE INTO af_live_events
+               (match_id, af_fixture_id, minute, extra_minute, type, detail, team_id, player, assist)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (match_id, fid, t.get("elapsed") or 0, t.get("extra") or 0, e.get("type") or "", e.get("detail") or "",
+             tm.get("id") or 0, pl.get("name") or "", asst.get("name")))
+        n_ev += cur.rowcount
+    return rows, n_ev
+
+
 def tick(client: Optional[AfClient] = None, now: Optional[float] = None) -> Dict[str, int]:
     """记录一次。返回 {'fixtures': n, 'rows': 新增快照数, 'events': 新增事件数}。"""
     ms = window_matches(now)
@@ -121,30 +151,9 @@ def tick(client: Optional[AfClient] = None, now: Optional[float] = None) -> Dict
                     continue
                 m = by_fid[fid]
                 res["fixtures"] += 1
-                o = odds.get(fid)
-                g = f.get("goals") or {}
-                ah, ou = (o or {}).get("ah"), (o or {}).get("ou")
-                cur.execute(
-                    """INSERT IGNORE INTO af_live_snapshots
-                       (match_id, af_fixture_id, odds_updated_at, status, elapsed, goals_home, goals_away,
-                        ah_line, ah_home, ah_away, ou_line, ou_over, ou_under, odds_json, stats_json)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (m["match_id"], fid, (o or {}).get("update", ""), short, st.get("elapsed"), g.get("home"), g.get("away"),
-                     ah[0] if ah else None, ah[1] if ah else None, ah[2] if ah else None,
-                     ou[0] if ou else None, ou[1] if ou else None, ou[2] if ou else None,
-                     json.dumps(o["raw"], ensure_ascii=False) if o else None,
-                     json.dumps(parse_stats(f), ensure_ascii=False)))
-                res["rows"] += cur.rowcount
-                for e in f.get("events") or []:
-                    tm, pl, asst = e.get("team") or {}, e.get("player") or {}, e.get("assist") or {}
-                    t = e.get("time") or {}
-                    cur.execute(
-                        """INSERT IGNORE INTO af_live_events
-                           (match_id, af_fixture_id, minute, extra_minute, type, detail, team_id, player, assist)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        (m["match_id"], fid, t.get("elapsed") or 0, t.get("extra") or 0, e.get("type") or "", e.get("detail") or "",
-                         tm.get("id") or 0, pl.get("name") or "", asst.get("name")))
-                    res["events"] += cur.rowcount
+                n_rows, n_ev = save_one(cur, m["match_id"], fid, f, odds.get(fid))
+                res["rows"] += n_rows
+                res["events"] += n_ev
         return res
     finally:
         if own:
