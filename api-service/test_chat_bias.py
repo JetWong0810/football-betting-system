@@ -94,6 +94,22 @@ def test_skip_web_for_af():
     assert not skip_web_for_af("分析大小球", secs, pub)
 
 
+def test_review_line_and_pick_entry():
+    from match_chat.service import extract_verdict
+    from match_chat.report import _pick_entry
+    body, v = extract_verdict("复盘正文\n[[R]] ah=随机; ou=逻辑")
+    assert body == "复盘正文" and v == {"review": {"ah": "随机", "ou": "逻辑"}}, (body, v)
+    body, v = extract_verdict("复盘正文\n[[V]] ah=上盘; ou=无\n[[R]] ah=数据")      # 复盘里误带 V 行: 丢弃, 只留原因
+    assert v == {"review": {"ah": "数据"}} and "[[V]]" not in body, (body, v)
+    es = [{"ts": 100, "pick": "下盘"}, {"ts": 200, "pick": "上盘"}, {"ts": 400, "pick": "不确定"}]
+    e, late = _pick_entry(es, 300)
+    assert e["pick"] == "上盘" and late is False                                    # 开赛后的不确定不能顶掉赛前结论
+    e, late = _pick_entry([{"ts": 500, "pick": "大球"}], 300)
+    assert late is True and e["pick"] == "大球"
+    e, late = _pick_entry(es, None)
+    assert e["pick"] == "不确定" and late is False
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

@@ -422,15 +422,15 @@ function aiSegs(it) {
   const c = aiMap.value[it?.matchId] || {}
   const out = []
   const tail = (x) => (x.strength ? '·' + x.strength : '')
-  const resOf = (x) => (x.result ? { res: x.result, cls: x.result === '命中' ? 'hit' : x.result === '未中' ? 'miss' : 'push' } : {})
+  const resOf = (x) => (x.late ? { res: '开赛后', cls: 'push' } : x.result ? { res: x.result, cls: x.result === '命中' ? 'hit' : x.result === '未中' ? 'miss' : 'push' } : {})
   if (c.ah) {
     const x = c.ah
-    if (x.pickHome == null) out.push({ k: '让球', text: x.pick, none: x.pick === '不确定' })
+    if (x.pickHome == null) out.push({ k: '让球', text: x.pick, none: x.pick === '不确定', ...resOf(x) })
     else out.push({ k: '让球', text: `${x.pick} ${x.pickHome ? it.homeTeam?.name : it.awayTeam?.name} ${fmtHc(x.line)}${tail(x)}`, ...resOf(x) })
   }
   if (c.ou) {
     const x = c.ou
-    if (x.line == null || x.pick === '不确定') out.push({ k: '大小球', text: x.pick, none: x.pick === '不确定' })
+    if (x.line == null || x.pick === '不确定') out.push({ k: '大小球', text: x.pick, none: x.pick === '不确定', ...resOf(x) })
     else out.push({ k: '大小球', text: `${x.pick} ${x.line}${tail(x)}`, ...resOf(x) })
   }
   return out

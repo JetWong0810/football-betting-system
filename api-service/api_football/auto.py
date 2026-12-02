@@ -45,8 +45,44 @@ def _loop() -> None:
         time.sleep(INTERVAL)
 
 
+AI_INTERVAL = int(os.getenv("AF_AI_MAP_INTERVAL_SEC", str(6 * 3600)))
+
+
+def run_ai_once() -> None:
+    """规则对不上的场次(竞彩在售 + 北单, 未来 72 小时)交给模型按队名含义挑对应比赛。有未映射的才会请求模型。"""
+    from . import ai_mapping, schema
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT GET_LOCK('af_ai_map_loop', 0) AS ok")
+        if not (cur.fetchone() or {}).get("ok"):
+            return
+        try:
+            schema.ensure_tables()
+            r = ai_mapping.run(apply=True)
+            if r["todo"]:
+                logger.info("API-Football AI 映射: 待映射 %s 场, 对上 %s, 未解决 %s, 跳过 %s",
+                            r["todo"], len(r["matched"]), len(r["unresolved"]), len(r["skipped"]))
+                for x in r["matched"]:
+                    logger.info("  AI 对上 %s", x)
+                for x in r["unresolved"] + r["skipped"]:
+                    logger.info("  AI 未解决 %s", x)
+        finally:
+            cur.execute("SELECT RELEASE_LOCK('af_ai_map_loop')")
+
+
+def _ai_loop() -> None:
+    time.sleep(300)                                  # 先让规则映射和启动都跑完
+    while True:
+        try:
+            run_ai_once()
+        except Exception:  # noqa: BLE001
+            logger.exception("API-Football AI 映射异常")
+        time.sleep(AI_INTERVAL)
+
+
 def start() -> None:
     if not (os.getenv("API_FOOTBALL_KEY") or "").strip():
         logger.info("未配置 API_FOOTBALL_KEY, 跳过 API-Football 自动映射")
         return
     threading.Thread(target=_loop, daemon=True, name="af-map").start()
+    threading.Thread(target=_ai_loop, daemon=True, name="af-ai-map").start()

@@ -21,3 +21,14 @@ alwaysApply: false
   **点球大战的每一脚在 AF 里是 "分钟=120、补时>=1" 的 Goal(Penalty)/Missed Penalty 事件(状态 PEN), 统计"判罚点球"必须排除**(`is_shootout_event`); 加时赛(AET)补时里的点球是真判罚。
   基线: 黄牌/总进球用该联赛本赛季(>=80 场), 红牌/点球用 30 联赛合并大样本(联赛本赛季的低频事件估计太吵); 偏离按 1.5 个标准误, 标准误含基线自身噪音。
 
+
+
+## 后续补充(AI 匹配 / 同赛事阵容对比 / 赛后复盘)
+- `api_football/ai_mapping.py`: 规则对不上的竞彩/北单场次, 让模型在"同开球时间(±20 分钟)+同联赛"的 API-Football 候选里按队名含义挑一场(浦项制铁=Pohang Steelers、上海海港=SHANGHAI SIPG 这类字符串匹配做不到的)。
+  安全: 只能从候选里选、主客方向必须一致、置信度>=0.8 才映射、>=0.9 才学别名(af_team_map.source='ai')、manual 别名不覆盖; 竞彩与北单可以映射到同一个 fixture, 同一来源内一个 fixture 只给一场。
+  触发: auto.py 每 6 小时一轮(AF_AI_MAP_INTERVAL_SEC), 以及聊天里问到未映射场次时即时尝试一次(30 分钟冷却)。北单场次映射后, 聊天里也有伤停/首发/同赛事阵容/裁判块。
+- `api_football/comp_compare.py`: 【同赛事阵容对比】两队在同类赛事(亚冠精英+二级、欧冠/欧联/欧协联各成一类, 其余单个联赛/杯赛)最近 5 场的阵型、换人、新面孔、缺席常规首发、总进球。只作端倪, 无回测; 要与战意/赛程/新闻一起读。
+- `api_football/review.py`: 赛后复盘。过程数据(事件/射门/xG/控球)取自 af_match_*(缺则请求一次 /fixtures?ids= 入库); 【当时的倾向与结算】含证据清单、发出时的信息状态(verdict_json.ctx: 距开赛分钟、是否映射、首发是否公布、是否联网)、发出后盘口走向。
+  复盘回复末尾 `[[R]] ah=数据|逻辑|随机|不可得|无误; ou=...` 存进 verdict_json.review, 不产生倾向(所有统计/列表都要跳过 review 行); 结算报告里 reviewCauses 累计原因。
+- 时区: match_chat_messages.created_at 是 UTC(MySQL 服务器时区), odds500_ah_ticks.tick_time 是北京时间(无时区), matches.match_timestamp 是 UTC 时间戳。展示/比较前先统一。
+- 开赛后才发出的倾向不是预测: 列表卡片取"开赛前最后一次", 结算报告里排除(lateExcluded)。

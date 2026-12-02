@@ -1,7 +1,9 @@
 """聊天记录读写。表不存在时抛 ChatStoreUnavailable,不自动建表(本地库=生产库)。"""
 from __future__ import annotations
 
+import calendar
 import json
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
 import pymysql
@@ -62,7 +64,8 @@ def chatted_ids(user_id: int, match_ids: List[str]) -> List[str]:
 
 def latest_verdicts(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     """每场比赛、让球和大小球各自"最近一次给出方向(含不确定)"的结论, 附发出时的盘口快照。
-    某一轮没讨论某一项(写成无)不会冲掉之前的结论。返回 {match_id: {"ah": {...}, "ou": {...}}}。"""
+    某一轮没讨论某一项(写成无)不会冲掉之前的结论。返回 {match_id: {"ah": [按时间旧→新的条目...], "ou": [...]}}, 每条带 ts(UTC 时间戳),
+    由调用方决定取哪条(比如排除开赛后才发出的)。"""
     ids = [str(x) for x in match_ids if x][:500]
     if not ids:
         return {}
@@ -82,12 +85,15 @@ def latest_verdicts(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, A
             v = json.loads(r["verdict_json"])
         except (TypeError, json.JSONDecodeError):
             continue
-        at = r["created_at"].strftime("%m-%d %H:%M") if r.get("created_at") else None
+        if v.get("review"):
+            continue
+        at = (r["created_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M") if r.get("created_at") else None
         for k, ok in (("ah", ("上盘", "下盘", "不确定")), ("ou", ("大球", "小球", "不确定"))):
             if v.get(k) in ok:
                 snap = (v.get("snap") or {}).get(k) or {}
-                out.setdefault(str(r["match_id"]), {})[k] = {
-                    "pick": v[k], "strength": v.get(k + "_s"), "at": at, "snap": snap, "msgId": r["id"]}
+                ts = calendar.timegm(r["created_at"].timetuple()) if r.get("created_at") else None
+                out.setdefault(str(r["match_id"]), {}).setdefault(k, []).append({
+                    "pick": v[k], "strength": v.get(k + "_s"), "at": at, "ts": ts, "snap": snap, "msgId": r["id"]})
     return out
 
 
@@ -134,9 +140,12 @@ def verdict_stats(days: int = 14) -> Dict[str, Any]:
     last: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         try:
-            last[r["match_id"]] = json.loads(r["verdict_json"])
+            v_ = json.loads(r["verdict_json"])
         except (TypeError, json.JSONDecodeError):
             continue
+        if v_.get("review"):                       # 复盘记录不是倾向
+            continue
+        last[r["match_id"]] = v_
     out: Dict[str, Any] = {"days": days, "matches": len(last), "ah": {}, "ou": {}}
     for v in last.values():
         for k in ("ah", "ou"):

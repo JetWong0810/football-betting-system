@@ -189,6 +189,7 @@ const WEB_TAIL = ',标注来源网站和发布时间,多个来源冲突要说明
 const quickGroups = [
   { name: '盘口与数据', items: [
     { t: '抓取最新盘口', q: '请抓取本场最新的盘口赔率数据,并分析最新变化和各家公司的态度' },
+    { t: '赛后复盘', q: '请关联本场赛后复盘数据,复盘我们赛前给出的让球和大小球倾向:结果对错、比赛过程(xG、射门、红牌点球等意外)是否支持当初的判断,错的话是数据没及时拿到、判断逻辑有问题、还是随机因素,最后给出可以落实到分析流程的改进建议' },
     { t: '临场更新', q: '请抓取本场最新的盘口赔率数据,并关联首发、伤停和盘口数据,对照你之前在本会话里给出的结论和改判条件:哪些改判信号已经出现、盘口水位和首发有什么新变化,最后明确说是否改判,并给出最新的让球和大小球倾向(带强度)。控制在 400 字以内' },
     { t: '盘口赔率分析', q: '请关联本场盘口和赔率数据,分析各家公司的盘口、水位和欧赔有什么矛盾或异常' },
     { t: '盘口变动解读', q: '请关联本场盘口赔率变动数据,解读开盘至今的变动路径,资金流向和庄家态度是什么' },
@@ -199,6 +200,7 @@ const quickGroups = [
   ] },
   { name: '阵容与战术', web: true, items: [
     { t: '首发伤停', web: true, q: '请关联本场首发和伤停数据,说明双方首发阵容(标注发布时间)和缺阵球员,以及对本场的影响。官方首发还没公布时,再联网查预计首发并标注来源和日期' },
+    { t: '同赛事阵容对比', web: true, q: '请关联本场首发和同赛事阵容对比数据,对照两队在同类赛事里最近几场的阵型和首发(阵型变化、换人幅度、新面孔、缺席的常规首发),并结合战意(积分形势、轮次、赛程密度,以及联网查到的主帅发言、下一场赛事优先级)分析这场阵容安排透露了什么,对让球和总进球分别意味着什么(只给方向,区分有数据的和没有依据的)' + WEB_TAIL },
     { t: '阵型与打法', web: true, q: '请联网查双方本赛季常用阵型、预计或已公布首发的阵型,分析各自的攻防特点、出球方式和边路/中路倾向,以及两队阵型的对位关系' + WEB_TAIL },
     { t: '核心球员状态', web: true, q: '请联网查双方核心球员(主力前锋、中场组织者、门将、中卫)最近的表现和数据,以及他们缺阵或复出对本场的影响' + WEB_TAIL },
     { t: '定位球与高空', web: true, q: '请联网查双方定位球进球/失球情况、高空球对抗特点,分析定位球在本场的作用' + WEB_TAIL },
@@ -238,8 +240,8 @@ const quick = [
 // 模型回复末尾的 "[[NEXT]] 问题一 || 问题二" 是给界面解析的下一步建议: 从正文剥离, 渲染成可点击问题
 function splitNext(text) {
   let t = String(text || '')
-  const v = t.indexOf('[[V]]')
-  if (v >= 0) t = t.slice(0, v).trimEnd()          // 结构化倾向行是给后台统计用的, 不展示
+  const cuts = ['[[V]]', '[[R]]'].map((k) => t.indexOf(k)).filter((i) => i >= 0)
+  if (cuts.length) t = t.slice(0, Math.min(...cuts)).trimEnd()          // 结构化倾向/复盘行是给后台统计用的, 不展示
   const i = t.indexOf('[[NEXT]]')
   if (i < 0) return { body: t, next: [] }
   const qs = t.slice(i + 8).split(/\|\||\n/).map((x) => x.trim().replace(/^[-\d.、\s]+/, '')).filter((x) => x.length >= 4).slice(0, 3)
@@ -248,9 +250,9 @@ function splitNext(text) {
 // 流式输出中标记可能只到一半("[[NE"), 先截掉避免闪现
 function stripLive(text) {
   const t = String(text || '')
-  if (t.indexOf('[[NEXT]]') >= 0 || t.indexOf('[[V]]') >= 0) return splitNext(t).body
+  if (t.indexOf('[[NEXT]]') >= 0 || t.indexOf('[[V]]') >= 0 || t.indexOf('[[R]]') >= 0) return splitNext(t).body
   const i = t.lastIndexOf('[[')
-  if (i >= 0 && ('[[NEXT]]'.startsWith(t.slice(i)) || '[[V]]'.startsWith(t.slice(i)))) return t.slice(0, i).trimEnd()
+  if (i >= 0 && ('[[NEXT]]'.startsWith(t.slice(i)) || '[[V]]'.startsWith(t.slice(i)) || '[[R]]'.startsWith(t.slice(i)))) return t.slice(0, i).trimEnd()
   if (t.endsWith('[')) return t.slice(0, -1)
   return t
 }

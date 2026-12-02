@@ -81,6 +81,7 @@ _SEC_RE = {
     "lineup": re.compile(r"首发|阵容|阵型|轮换|出场名单"),
     "ref": re.compile(r"裁判|主裁|执法|吹罚|判罚"),
     "bd": re.compile(r"北单|胜负过关|北京单场"),
+    "review": re.compile(r"复盘|赛后|为什么错|为何错|错在|哪里错|对错|没中|未中"),
 }
 
 
@@ -180,6 +181,28 @@ AF_NOWEB_NOTE = """
 """
 
 
+REVIEW_NOTE = """
+## 本次是赛后复盘(数据区【赛后过程数据】【当时的倾向与结算】)
+目标:判断这场的结论为什么对或错,把原因归类,并说明以后分析流程里有什么可以改进。必须把"当时的信息下判断合不合理"和"最后的结果"分开评,单场的对错大部分是随机的,不要因为输了就说判断错了,也不要因为赢了就说判断对了。
+按这个顺序写,每项都要有数据依据,没有数据的写"没有数据",不要编造:
+1. 结果:让球和大小球各自的倾向、强度、结算(用【当时的倾向与结算】里的结算,不要自己重算)。
+2. 过程是否支持当初的判断:比分和 xG、射门、控球的差距;有没有红牌、点球、乌龙、早早领先后收缩这类意外;进球时间。结果和过程差得很远(比如 xG 占优却输球)多半是随机,不是判断错。
+3. 数据问题:倾向发出时距开赛多久、官方首发当时是否已公布、有没有对应到 API-Football(没有就缺首发/伤停库数据)、倾向发出后盘口往哪边走(走向对手方,说明市场后来有新信息,而当时没有拿到)。只能依据【当时的倾向与结算】里的"信息状态"和盘口走向,拿不到的就说拿不到。
+4. 判断逻辑问题:回看你当时的分析和证据清单:哪条证据被高估或低估,是否把已定价的公开信息当成了加分项,强度档位是否与证据类数匹配,有没有违背分析规则的地方。
+5. 原因归类(每一项倾向各选一个):数据(当时可以拿到但没拿到或已过时)/逻辑(证据已有但解读有误)/随机(判断合理,结果被意外或方差决定)/不可得(当时的公开信息里根本没有)/无误(判断合理且命中)。
+6. 改进建议:最多 2 条,必须是可以落实到分析流程的具体动作(例如"开赛前 90 分钟内问时应先抓首发"),并说明单场样本不能据此改规则;如果你记得本会话里别的复盘出现过同类原因,要指出。
+输出要求:不要输出 [[V]] 和 [[E]] 行(复盘不是新的倾向);正文最后另起一行输出原因标签,格式严格为 [[R]] ah=数据|逻辑|随机|不可得|无误; ou=数据|逻辑|随机|不可得|无误;只有一项有倾向时另一项省略。这一行是给后台统计用的,正文里不要提到它。
+"""
+
+
+COMP_NOTE = """
+## 同赛事阵容对比怎么用(数据区【同赛事阵容对比】)
+- 目标是找端倪,不是下结论。逐队看:①阵型是否偏离该队在这个赛事里的常用阵型(换阵型常意味着对位调整或人员问题);②较上一场同赛事首发的换人数,和该赛事相邻两场的平均换人数比,明显更多(轮换)还是更少(上最强阵容);③本场首发里的新面孔、以及同赛事常规首发没进首发的人,对照【伤停】判断是伤停还是轮换;④那几场的总进球和大球场次,说明该队在这个赛事里的比赛节奏。
+- 一定要结合战意:【战意】块(积分榜,只在赛季末段出现)、本场轮次(如联赛阶段第几轮、小组赛、淘汰赛)、赛程密度,以及联网查到的主帅发言、下一场赛事的优先级。轮换幅度要放进战意里解释:已出线或无欲无求时大幅轮换并不意外;关键战还轮换才是信号;双方战意不对称时说清楚谁更需要这场。
+- 给方向时只说"偏向哪边"和一句理由,不要写阵型或换人对盘口/总进球的具体影响数值(没有回测);样本只有几场时直接说样本小。同赛事库里没有记录的球队(样本为 0)就说没有,不要用别的赛事替代。
+"""
+
+
 BD_LINE_NOTE = """
 ## 本场的北单数据(数据区【北单盘口】)
 - 这场同时有竞彩和北单。北单指北京单场「胜负过关」,让球线以数据区为准:都是 .5 的半球线、没有平局,不要说"北单让球一律是整数",也不要拿联网搜到的一般性规则去替代本场的线。
@@ -198,7 +221,7 @@ BD_NOTE = """
 ## 本场是北单(非竞彩)场次
 - 本场没有历史同赔、七因子预测、关联公众号文章;不要提这些,用户问到就说明北单场次不提供。可载入的只有:盘口赔率(多家公司亚盘/欧赔/大小球及逐次变动)、交锋历史、近期战绩、未来赛程、赛前联赛积分。
 - 这些数据都不是定时抓取的,而是用户要求时才实时抓取并存库:说"抓取本场最新的盘口赔率数据"会抓盘口赔率,说"请关联本场交锋和近期战绩"会抓交锋/战绩/赛程/积分。数据区没有对应内容时,提示用户用这样的说法。
-- 预计阵容、首发、阵型、伤停、停赛、赛前新闻和发言系统不抓取,请用 web_search 联网查,并标注来源站点和日期;搜不到就说没查到。
+- 本场如果已对应到 API-Football,数据区会有【伤停】【官方首发】【裁判】;没有这些块就表示没对应上或还没公布,此时预计阵容、首发、伤停、停赛、赛前新闻和发言请用 web_search 联网查,并标注来源站点和日期;搜不到就说没查到。
 """
 
 
@@ -206,6 +229,8 @@ _V_RE = re.compile(r"\[\[V\]\]\s*ah\s*=\s*([^;\n]*?)\s*[;；]\s*ou\s*=\s*([^\n]*
 
 
 _E_RE = re.compile(r"\[\[E\]\]([^\n]*)")
+_R_RE = re.compile(r"\[\[R\]\]([^\n]*)")
+REVIEW_CAUSES = ("数据", "逻辑", "随机", "不可得", "无误")
 EV_CATS = ("盘口", "欧赔", "首发伤停", "同赔", "新闻", "战意", "近期", "其他")
 
 
@@ -237,6 +262,16 @@ def _parse_ev(raw: str, side_of: Dict[str, str]) -> Dict[str, Any]:
 def extract_verdict(text: str):
     """取出模型输出的 [[V]] 结构化倾向行(以及其后可选的 [[E]] 证据清单行), 返回 (去掉这些行后的正文, verdict dict 或 None)。"""
     text = text or ""
+    rm = _R_RE.search(text)
+    if rm:                                    # 复盘回复: 只记原因标签, 不产生倾向(否则会顶掉赛前的倾向)
+        clean_r = (text[:rm.start()] + text[rm.end():])
+        clean_r = re.sub(r"\n?\[\[V\]\][^\n]*", "", clean_r).rstrip()
+        rev: Dict[str, str] = {}
+        for key in ("ah", "ou"):
+            mm = re.search(key + r"\s*=\s*([^;；\s]*)", rm.group(1))
+            if mm and mm.group(1) in REVIEW_CAUSES:
+                rev[key] = mm.group(1)
+        return clean_r, ({"review": rev} if rev else None)
     em = _E_RE.search(text)
     e_raw = em.group(1) if em else ""
     if em:
@@ -262,6 +297,24 @@ def extract_verdict(text: str):
         if ev:
             v["ev"] = ev
     return clean, v
+
+
+def _ctx_meta(match_id: str, want: List[str], web: bool, lu_res: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """倾向发出时的信息状态: 距开赛分钟数、是否对应 API-Football、官方首发是否已公布、是否联网、载入了哪些数据。失败返回部分字段。"""
+    meta: Dict[str, Any] = {"web": web, "sections": [SECTION_LABEL.get(k, k) for k in want]}
+    try:
+        from api_football.injuries import _kickoff, _mapping
+        ko = _kickoff(match_id)
+        if ko:
+            meta["min_to_ko"] = int((ko - time.time()) / 60)
+        meta["mapped"] = bool(_mapping(match_id))
+        if meta["mapped"]:
+            from api_football.lineups import load_cached
+            c = load_cached(match_id)
+            meta["lineup_published"] = bool(c and c.get("published"))
+    except Exception:  # noqa: BLE001
+        pass
+    return meta
 
 
 def check_quota(user_id: int) -> bool:
@@ -302,7 +355,7 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     # 实时抓取: 用户明确要求, 或已关联盘口且临近开赛数据已滞后(自动)
     refresh = None
     reason = None
-    if wants_refresh(text):
+    if wants_refresh(text) and "review" not in want:        # 复盘时比赛已结束, 不需要再抓盘口
         reason = "正在抓取最新盘口赔率(约 15-30 秒)…"
     elif "odds" in want:
         try:
@@ -331,8 +384,18 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         except Exception as e:  # noqa: BLE001
             logger.warning("北单数据页抓取异常 %s: %s", match_id, e)
             fenxi = {"ok": False, "reason": "error"}
+    if {"inj", "lineup", "ref", "review"} & set(want) or "odds" in want:
+        try:
+            from api_football import ai_mapping
+            from api_football.mapping import mapped_ids
+            if match_id not in mapped_ids():
+                yield {"type": "status", "text": "正在把本场对应到 API-Football 的比赛…"}
+                if ai_mapping.resolve_one(match_id):
+                    yield {"type": "status", "text": "已对应到 API-Football"}
+        except Exception as e:  # noqa: BLE001  对应不上不影响聊天
+            logger.warning("即时映射异常 %s: %s", match_id, e)
     inj_res = None
-    if "inj" in want and not bd:
+    if "inj" in want:
         try:
             from api_football import injuries as af_inj
             inj_res = af_inj.fetch(match_id)
@@ -340,14 +403,14 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
             logger.warning("伤停抓取异常 %s: %s", match_id, e)
             inj_res = {"ok": False, "reason": "error"}
         yield {"type": "status", "text": "伤停已更新" if (inj_res or {}).get("ok") else "伤停没有抓到,使用已有数据"}
-    if "odds" in want and not bd:                  # 战意要用积分榜(缓存 12 小时, 没有映射或失败就静默跳过)
+    if "odds" in want:                  # 战意要用积分榜(缓存 12 小时, 没有映射或失败就静默跳过)
         try:
             from api_football import standings as af_st
             af_st.fetch(match_id)
         except Exception as e:  # noqa: BLE001
             logger.warning("积分榜抓取异常 %s: %s", match_id, e)
     ref_res = None
-    if "ref" in want and not bd:
+    if "ref" in want:
         try:
             from api_football import referee as af_ref
             ref_res = af_ref.fetch(match_id)
@@ -364,7 +427,7 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
             except Exception as e:  # noqa: BLE001  档案失败不影响聊天
                 logger.warning("裁判档案异常 %s: %s", match_id, e)
     lu_res = None
-    if "lineup" in want and not bd:
+    if "lineup" in want:
         try:
             from api_football import lineups as af_lu
             lu_res = af_lu.fetch(match_id)
@@ -381,9 +444,25 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
             logger.warning("实时抓取异常 %s: %s", match_id, e)
             refresh = {"ok": False, "reason": "exception"}
         yield {"type": "status", "text": ("最新盘口赔率已抓取" if refresh.get("ok") else "实时抓取未成功,使用已有数据")}
+    review_res = None
+    if "review" in want:
+        yield {"type": "status", "text": "正在获取赛后过程数据(射门、xG、事件)…"}
+        try:
+            from api_football import review as af_review
+            review_res = af_review.ensure_detail(match_id)
+        except Exception as e:  # noqa: BLE001  取不到也要复盘, 只是没有过程数据
+            logger.warning("赛后过程数据抓取异常 %s: %s", match_id, e)
+            review_res = {"ok": False, "reason": "error"}
+        yield {"type": "status", "text": "赛后过程数据已就绪" if review_res.get("ok") else "没有取到赛后过程数据,复盘只依据比分、盘口走向和当时的倾向"}
     ctx = build_context(match_id)
     if refresh is not None and "odds" not in want:
         want.append("odds")
+    if "review" in want:
+        try:
+            from api_football import review as af_review
+            ctx["sections"]["review"] = af_review.render(user_id, match_id, ctx["home"], ctx["away"])
+        except Exception:  # noqa: BLE001
+            logger.exception("复盘数据渲染失败 %s", match_id)
     secs = ctx["sections"]
     want = [k for k in want if secs.get(k)]
     body = "\n\n".join([secs[k] for k in want])
@@ -410,9 +489,13 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     system = SYSTEM_TMPL.format(ident=ident, data=data)
     if bd:
         system += BD_NOTE
+    if "同赛事阵容对比" in body:
+        system += COMP_NOTE
+    if "赛后过程数据" in body:
+        system += REVIEW_NOTE
     if "bd" in want:
         system += BD_LINE_NOTE
-    if web and not bd and skip_web_for_af(text, secs, lu_res):
+    if web and skip_web_for_af(text, secs, lu_res):
         web = False
         system += AF_NOWEB_NOTE
         yield {"type": "status", "text": "已有官方首发和伤停数据,本次不联网"}
@@ -462,8 +545,10 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         clean, verdict = extract_verdict(full.strip())
         mid = None
         if persist and clean:
-            if verdict and ctx.get("snap"):
-                verdict["snap"] = ctx["snap"]          # 倾向发出时的盘口与水位, 用于之后结算与盈亏统计
+            if verdict and not verdict.get("review"):
+                if ctx.get("snap"):
+                    verdict["snap"] = ctx["snap"]      # 倾向发出时的盘口与水位, 用于之后结算与盈亏统计
+                verdict["ctx"] = _ctx_meta(match_id, want, bool(web), lu_res)   # 发出时的信息状态, 复盘时判断"是数据没拿到还是判断问题"
             mid = store.add_message(user_id, match_id, "assistant", clean, sources=sources, verdict=verdict,
                                     web_used=bool(sources), ctx_hash=ctx["hash"])
             saved = True

@@ -2,6 +2,7 @@
 只读库。每场取最后一次带倾向的回复; 以倾向发出时的盘口/水位结算(不是终盘)。"""
 from __future__ import annotations
 
+import calendar
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -64,13 +65,31 @@ def verdict_report(days: int = 30) -> Dict[str, Any]:
             "AND created_at >= NOW() - INTERVAL %s DAY ORDER BY id", (int(days),))
         rows = list(cur.fetchall() or [])
         last: Dict[str, Dict[str, Any]] = {}
+        from api_football.injuries import _kickoff
+        ko_cache: Dict[str, Optional[float]] = {}
+        late_n = 0
+        causes: Dict[str, int] = {}
         for r in rows:
             try:
                 v = json.loads(r["verdict_json"])
             except (TypeError, json.JSONDecodeError):
                 continue
-            v["_at"] = r["created_at"].strftime("%m-%d %H:%M") if r.get("created_at") else None
-            last[r["match_id"]] = v
+            if v.get("review"):                      # 复盘记录不是倾向, 不能顶掉真正的倾向; 只统计原因标签
+                for k_, c_ in v["review"].items():
+                    causes[f"{'让球' if k_ == 'ah' else '大小球'}:{c_}"] = causes.get(f"{'让球' if k_ == 'ah' else '大小球'}:{c_}", 0) + 1
+                continue
+            mid_ = r["match_id"]
+            if mid_ not in ko_cache:
+                try:
+                    ko_cache[mid_] = _kickoff(mid_)
+                except Exception:  # noqa: BLE001
+                    ko_cache[mid_] = None
+            ko_ = ko_cache[mid_]
+            if ko_ and r.get("created_at") and calendar.timegm(r["created_at"].timetuple()) >= ko_:
+                late_n += 1                          # 开赛后才发出的结论不是预测, 不进命中率统计
+                continue
+            v["_at"] = (r["created_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M") if r.get("created_at") else None
+            last[mid_] = v
         dist = {"ah": {}, "ou": {}}
         ah_rows: List[Dict[str, Any]] = []
         ou_rows: List[Dict[str, Any]] = []
@@ -115,7 +134,7 @@ def verdict_report(days: int = 30) -> Dict[str, Any]:
                     item["ou"] = {"pick": ou, "line": ous.get("line"), **res}
             detail.append(item)
     return {"days": days, "matches": len(last), "distribution": dist, "settledAh": edge.tally(ah_rows),
-            "settledOu": edge.tally(ou_rows), "ahByStrength": {k: edge.tally(rs) for k, rs in by_strength.items()}, "byEvidence": {k: edge.tally(rs) for k, rs in sorted(by_ev.items())}, "lineMove": clv, "pending": pending, "noSnapshot": no_snap,
+            "settledOu": edge.tally(ou_rows), "ahByStrength": {k: edge.tally(rs) for k, rs in by_strength.items()}, "byEvidence": {k: edge.tally(rs) for k, rs in sorted(by_ev.items())}, "lineMove": clv, "pending": pending, "noSnapshot": no_snap, "lateExcluded": late_n, "reviewCauses": causes,
             "note": "以倾向发出时的盘口/水位结算(半赢半输按 0.5 计命中,ROI 为每单位本金);lineMove=倾向发出后到终盘,盘口是否朝倾向方向走(favorable)。"
                     "只有部署该功能之后产生、带盘口快照的倾向才会被结算。", "detail": detail[-30:]}
 
@@ -123,10 +142,20 @@ def verdict_report(days: int = 30) -> Dict[str, Any]:
 _HIT = {"全赢": "命中", "赢半": "命中", "输半": "未中", "全输": "未中", "走水": "走水", "走": "走水"}
 
 
+def _pick_entry(entries: List[Dict[str, Any]], ko: Optional[float]):
+    """开赛前最后一次给出的结论; 开赛前没有就取最后一次并标记 late(开赛后才发出的不是预测, 不参与结算)。"""
+    pre = [e for e in entries if ko is None or e.get("ts") is None or e["ts"] < ko]
+    if pre:
+        return pre[-1], False
+    return entries[-1], True
+
+
 def verdict_cards(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """同赔列表页用: 每场的最新让球/大小球结论, 比赛有比分时按倾向发出时的盘口与水位结算。只读库。
-    返回字段: pick, strength, at, line(倾向所在队的让球数或大小球线), pickHome(让球), result(命中/未中/走水, 无比分或无快照为空), word。"""
+    """同赔列表页用: 每场的让球/大小球结论, 取开赛前最后一次; 比赛有比分时按倾向发出时的盘口与水位结算。只读库。
+    开赛后才发出的结论标记 late=True 且不结算(那时结果可能已经知道, 或是滚球中)。
+    返回字段: pick, strength, at, line(倾向所在队的让球数或大小球线), pickHome(让球), result(命中/未中/走水), word, late。"""
     from . import repository as store
+    from api_football.injuries import _kickoff
     latest = store.latest_verdicts(user_id, match_ids)
     out: Dict[str, Dict[str, Any]] = {}
     if not latest:
@@ -135,22 +164,29 @@ def verdict_cards(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, Any
         cur = conn.cursor()
         for mid, d in latest.items():
             sc = _score(cur, mid)
+            try:
+                ko = _kickoff(mid)
+            except Exception:  # noqa: BLE001
+                ko = None
             card: Dict[str, Any] = {}
-            for k, v in d.items():
+            for k, entries in d.items():
+                v, late = _pick_entry(entries, ko)
                 snap = v.get("snap") or {}
                 item: Dict[str, Any] = {"pick": v["pick"], "strength": v.get("strength"), "at": v.get("at")}
+                if late:
+                    item["late"] = True
                 line = _f(snap.get("line"))
                 if k == "ah" and v["pick"] in ("上盘", "下盘") and line is not None and line != 0:
                     pick_home = (v["pick"] == "上盘") == (line > 0)          # snap 盘口正=主让
                     item["pickHome"] = pick_home
                     item["line"] = -line if pick_home else line             # 倾向所在队的让球数(负=让球, 正=受让)
-                    if sc is not None:
+                    if sc is not None and not late:
                         res = edge.settle_ah(v["pick"], line, snap.get("home"), snap.get("away"), sc[0], sc[1])
                         if res:
                             item["word"], item["result"] = res["word"], _HIT.get(res["word"])
                 elif k == "ou" and v["pick"] in ("大球", "小球") and line is not None:
                     item["line"] = line
-                    if sc is not None:
+                    if sc is not None and not late:
                         res = edge.settle_ou(v["pick"], line, snap.get("over"), snap.get("under"), sc[0], sc[1])
                         if res:
                             item["word"], item["result"] = res["word"], _HIT.get(res["word"])

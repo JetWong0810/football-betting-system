@@ -40,6 +40,9 @@ def _kickoff(match_id: str) -> Optional[float]:
         cur = conn.cursor()
         cur.execute("SELECT match_timestamp t FROM matches WHERE match_id=%s", (match_id,))
         r = cur.fetchone()
+        if not (r and r.get("t")) and str(match_id).startswith("bd_"):          # 北单场次的开赛时间在 bd_matches
+            cur.execute("SELECT kickoff_ts t FROM bd_matches WHERE match_id=%s", (match_id,))
+            r = cur.fetchone()
     return float(r["t"]) if r and r.get("t") else None
 
 
