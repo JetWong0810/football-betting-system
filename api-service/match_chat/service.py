@@ -208,7 +208,7 @@ BET_NOTE = """
 
 LIVE_NOTE = """
 ## 本场正在进行(数据区【实时数据】)
-- 先说明数据抓取时间、当前比分和分钟,再分析;以【实时数据】为准,赛前块(盘口、首发、近期战绩等)是开赛前的状态,不要把它们说成"现在"。
+- 先说明数据抓取时间、当前比分和分钟,再分析;以本轮用户消息开头的【实时数据】为准,赛前块(盘口、首发、近期战绩等)是开赛前的状态,不要把它们说成"现在"。对话历史里你之前回复里的比分、分钟、技术统计、盘口都已过期,不能沿用,每次都以本轮最新抓取为准。
 - 滚球亚盘线是对整场最终比分的让球(已含当前比分),负=主让;滚球大小球线含已进球数。不要把滚球线和赛前盘口线直接相减当作"盘口移动"。
 - 技术统计是累计值、盘口是接口当前值,没有逐分钟历史;不要说"某分钟时的射门/盘口",只能说"目前累计"。数据区标了"盘口过期/水位失衡"时,不要给买点或公平价,只能说盘口数据不可靠。
 - 比赛过程只用数据区里有的事件和统计解释走势(谁在压制、有没有红牌、射门和 xG 与比分是否一致);没有的(换人原因、伤退、场上战术)不要编造。
@@ -571,7 +571,8 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
             logger.exception("复盘数据渲染失败 %s", match_id)
     secs = ctx["sections"]
     want = [k for k in want if secs.get(k)]
-    body = "\n\n".join([secs[k] for k in want])
+    live_text = secs.get("live") if "live" in want else None       # 实时数据放进本轮用户消息里(见下), 不放系统数据区: 否则模型会照抄历史回复里旧的比分和分钟
+    body = "\n\n".join([secs[k] for k in want if not (k == "live" and live_text)])
     data = DATA_RULES.format(now=datetime.now().strftime("%Y-%m-%d %H:%M"), body=body) if body else ""
     if refresh is not None:
         data += "\n" + refresh_note(refresh) + "\n"
@@ -601,7 +602,7 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         system += REVIEW_NOTE
     if _BET_RE.search(text or ""):
         system += BET_NOTE
-    if "【实时数据】" in body and "【赛后过程数据】" not in body:
+    if live_text and "【赛后过程数据】" not in body:
         system += LIVE_NOTE
     if "bd" in want:
         system += BD_LINE_NOTE
@@ -618,10 +619,14 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     if want:
         yield {"type": "attached", "sections": [SECTION_LABEL[k] for k in want]}
 
-    content: Any = text
+    q_text = text
+    if live_text:
+        q_text = (live_text.strip() + "\n(以上是本轮刚抓取的实时数据。这段对话里之前的回复引用过的比分、分钟、技术统计、盘口都已经过期,"
+                  "必须以这里为准;不要说\"仍是之前那份数据\"或\"没有刷新\",除非上面的抓取时间确实没变。)\n\n用户问题:" + (text or ""))
+    content: Any = q_text
     if images:
         content = [{"type": "image", "source": {"type": "base64", "media_type": im["media_type"], "data": im["data"]}}
-                   for im in images] + [{"type": "text", "text": text or "请结合这些图片分析本场比赛。"}]
+                   for im in images] + [{"type": "text", "text": q_text or "请结合这些图片分析本场比赛。"}]
     messages = history + [{"role": "user", "content": content}]
 
     if persist:
