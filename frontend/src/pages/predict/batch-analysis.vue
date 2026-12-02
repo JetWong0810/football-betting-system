@@ -411,7 +411,7 @@ const chattedSet = ref({})
 const aiMap = ref({})
 function aiCard(it) {
   const c = aiMap.value[it?.matchId]
-  return c && (c.ah || c.ou) ? { ...c, at: [c.ah, c.ou].filter(Boolean).map((x) => x.at).sort().pop() } : null
+  return c && (c.ah || c.ou || c.bet) ? { ...c, at: [c.ah, c.ou, c.bet].filter(Boolean).map((x) => x.at).sort().pop() } : null
 }
 function fmtHc(n) {
   if (n == null) return ''
@@ -432,6 +432,13 @@ function aiSegs(it) {
     const x = c.ou
     if (x.line == null || x.pick === '不确定') out.push({ k: '大小球', text: x.pick, none: x.pick === '不确定', ...resOf(x) })
     else out.push({ k: '大小球', text: `${x.pick} ${x.line}${tail(x)}`, ...resOf(x) })
+  }
+  if (c.bet) {
+    const x = c.bet
+    const where = x.market === '让球'
+      ? `${x.pick} ${x.pickHome == null ? '' : x.pickHome ? it.homeTeam?.name : it.awayTeam?.name} ${fmtHc(x.line)}`
+      : `${x.pick} ${x.line}`
+    out.push({ k: '方案', text: `${where} @${x.water}${x.level ? '·' + x.level : ''}`, ...resOf(x) })
   }
   return out
 }

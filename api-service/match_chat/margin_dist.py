@@ -111,3 +111,33 @@ def margin_text(line_raw, home: str, away: str, table: Optional[Dict[Tuple[str, 
             f"输半 {cp['输半'] * 100:.1f}% / 全输 {cp['全输'] * 100:.1f}%,下盘({other})即相反;上盘有效赢盘概率 {cp['eff'] * 100:.1f}%"
             f"(95% 区间 {ci[0]:.1f}%~{ci[1]:.1f}%,半赢半输按 0.5,不含走水;区间包含 50% 时不能说上盘或下盘偏弱)。这是同盘口历史的实际分布(平局比泊松更常见),用它判断受让方\"覆盖多少情形\"时要按概率而不是按情形个数;"
             "仅五大联赛样本,未按本场大小球线调整(总进球线高于 2.5~2.8 时大比分概率更高),亚冠/日职等联赛的进球形态可能不同。")
+
+
+def ah_lines_text(line_raw, home: str, away: str, table: Optional[Dict[Tuple[str, float], Counter]] = None) -> str:
+    """【亚盘各线保本水位】: 用同盘口历史净胜分布推算主线上下 0.5 球内各线的保本港式水位, 方便比较次盘口(如 0 与 +0.25)。
+    只给保本水位, 不含各线的实际水位(数据里只有各家的主线)。样本只有五大联赛, 且没有按本场总进球线调整。"""
+    try:
+        lk = lookup(float(line_raw), table)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not lk or lk["fav"] == "0":
+        return ""
+    fav = home if lk["fav"] == "H" else away
+    other = away if fav == home else home
+    d = lk["dist"]
+    L = lk["line"]
+    rows = []
+    for x in (L - 0.5, L - 0.25, L, L + 0.25, L + 0.5):
+        if x < -0.25 - 1e-9:
+            continue
+        cp = cover_probs(d, x)
+        up_gain, up_loss = cp["全赢"] + 0.5 * cp["赢半"], cp["全输"] + 0.5 * cp["输半"]
+        be_up = up_loss / up_gain if up_gain > 1e-9 else None
+        be_dn = up_gain / up_loss if up_loss > 1e-9 else None
+        name = (f"{fav}让{x:g}" if x > 1e-9 else "平手" if abs(x) < 1e-9 else f"{fav}受{abs(x):g}")
+        f = lambda v: "-" if v is None else f"{v:.2f}"
+        rows.append(f"  {name}{'(本场主线)' if abs(x - L) < 1e-9 else ''}: 买{fav}需水位≥{f(be_up)} / 买{other}需水位≥{f(be_dn)}"
+                    f"(走水 {cp['走水'] * 100:.0f}%)")
+    return ("【亚盘各线保本水位】(同盘口历史净胜分布推算,港式水位。只用来比较各线之间谁对哪一边更宽松、以及次盘口大致要多少水位才和主线等价;"
+            "它是相对历史平均,不是相对本场市场定价,所以不要拿它和盘上水位相减当作本场的期望——本场的期望只看【最优价】;"
+            "只有五大联赛样本,没有按本场总进球线调整,各线的实际水位要以盘上为准)\n" + "\n".join(rows))

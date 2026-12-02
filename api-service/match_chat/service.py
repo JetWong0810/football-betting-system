@@ -107,6 +107,14 @@ SUMMARY_NOTE = """
 """
 
 
+def _in_progress(match_id: str) -> bool:
+    try:
+        from api_football.live_now import in_progress
+        return in_progress(match_id)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def wants_refresh(text: str) -> bool:
     """用户要求现抓最新盘口赔率(如"抓取本场最新的盘口赔率并分析")。需同时有"最新/抓取"类动作词和盘口赔率对象。"""
     t = text or ""
@@ -132,6 +140,8 @@ def refresh_note(res: Dict[str, Any]) -> str:
 
 
 _OU_RE = re.compile(r"大小球|大球|小球|进球数|总进球|大小盘")
+_BET_RE = re.compile(r"投注建议|投注方案|下注方案|怎么买|买什么|买哪个|值得买|有没有.{0,6}(投注|下注|买)")
+_BET_BUNDLE = ("odds", "inj", "lineup", "recent", "arts", "f6")
 _OU_BUNDLE = ("odds", "inj", "lineup", "recent", "arts")      # 大小球分析需要的输入: 盘口、伤停、首发、近期战绩(含近期总进球与赛程密度)、关联文章里的情报
 
 
@@ -140,12 +150,14 @@ def wanted_sections(text: str) -> List[str]:
     提到大小球且有关联意图时, 自动带上大小球分析所需的整套输入。"""
     t = text or ""
     if _ALL_RE.search(t) and (_CUE_RE.search(t) or _SCOPE_RE.search(t)):
-        return list(_SEC_RE.keys())
+        return [k for k in _SEC_RE if k not in ("review", "live")]       # "全部数据"不含赛后复盘和实时数据(它们要额外请求接口)
     if not (_CUE_RE.search(t) or _SCOPE_RE.search(t)):
         return []
     keys = [k for k, rx in _SEC_RE.items() if rx.search(t)]
     if _OU_RE.search(t):
         keys += [k for k in _OU_BUNDLE if k not in keys]
+    if _BET_RE.search(t):
+        keys += [k for k in _BET_BUNDLE if k not in keys]
     return keys
 
 
@@ -164,7 +176,7 @@ WEB_ON_NOTE = """
 """
 
 _AF_ASK_RE = re.compile(r"首发|阵容|阵型|伤停|伤病|缺阵|停赛")
-_NEEDS_WEB_RE = re.compile(r"联网|搜索|新闻|情报|消息|发布会|发言|战意|天气|场地|裁判|赛程|疲劳|传闻|复出|预计|文章|分析师|媒体")
+_NEEDS_WEB_RE = re.compile(r"联网|搜索|新闻|情报|消息|发布会|发言|战意|天气|场地|裁判|赛程|疲劳|传闻|复出|预计|文章|分析师|媒体|投注|下注|怎么买|买什么")
 
 
 def skip_web_for_af(text: str, secs: Dict[str, str], lu_res: Optional[Dict[str, Any]]) -> bool:
@@ -179,6 +191,18 @@ def skip_web_for_af(text: str, secs: Dict[str, str], lu_res: Optional[Dict[str, 
 AF_NOWEB_NOTE = """
 ## 本次没有联网
 用户只问首发/伤停,数据区已有 API-Football 的官方首发和伤停,本次不联网。只依据数据区回答;新闻、发布会发言、预计阵容、战意等数据区没有的内容不要补写,需要的话建议用户另问(或打开联网再问)。
+"""
+
+
+BET_NOTE = """
+## 本次是投注建议
+回答"当前时间点有没有合适的投注方案,最好的是哪个"。这是用户自己权衡下注的参考,不是保证;不夸大,也不故意保守。
+1. 先写当前状态:现在的北京时间、距开赛多久、盘口数据抓取时间、官方首发是否已公布、临场伤停。比赛已开赛(数据区有【实时数据】)只讨论滚球方案;已完赛则说明投注建议不适用。
+2. 先定方向再看价格:按前面的分析规则给出让球和大小球的方向与强度(沿用倾向分档),方向不确定就如实写不确定。
+3. 候选方案最多 4 个,用表格:玩法 / 买哪边 / 线 / 数据区里的实际水位 / 保本水位 / 相对保本的期望 / 方向依据强度。让球主线两边的期望只用【最优价】(相对 Pinnacle 去水的市场价);次盘口只用【亚盘各线保本水位】比较"哪条线对哪一边更宽松",它是相对历史平均、不是相对本场市场定价,不能据此说"有正期望"或"唯一为正";次盘口的实际水位数据区没有,写"需在盘上对照保本水位"。大小球用【大小球概率分布】的各线保本水位(由本场市场 μ 推出,可以和盘上水位比)和"偏移期望"行。所有概率、保本水位、期望只引用数据区里有的数字,不要自己重算,没有的写"数据区没有"。如果【最优价】显示两边期望都为负,最终方案就要明说"价格上相对市场没有优势,下注靠的是对方向的判断",档位最高"小注"。
+4. 选出最好的一个:排序依据是①方向有依据(至少"微弱"且有证据清单)②价格相对保本更有利③不确定性更小。允许结论是"当前没有值得投注的方案"(方向不确定,或所有候选的价格都明显不利且方向只是微弱),这时必须写清"等什么条件再买":具体水位阈值、首发或伤停、盘口变动信号,以及什么时候再来问。
+5. 最终方案写清:玩法、买哪边、线、最低可接受水位(来自保本水位,写具体数字)、水位最高的公司(来自数据区)、档位(可下/小注/观望)、最大风险一条、改判条件 2~3 条。仓位只写档位,不要给具体金额。
+6. 输出 [[V]] [[E]] 之后,再另起一行输出 [[B]] 行(滚球方案不要输出 [[B]] 行):[[B]] 玩法=让球|大小球|不下注; 方向=上盘|下盘|大球|小球; 线=数字; 水=港式水位; 公司=名称; 档位=可下|小注|观望。让球的"线"是你买的那一方的让球数(负=让球,正=受让,例如买受让 0.25 写 +0.25),"上盘/下盘"相对本场当前主线的热门/冷门;大小球的"线"是总进球线。结论是不下注时写 [[B]] 玩法=不下注。这一行是给后台统计用的,正文里不要提到它。
 """
 
 
@@ -241,6 +265,7 @@ _V_RE = re.compile(r"\[\[V\]\]\s*ah\s*=\s*([^;\n]*?)\s*[;；]\s*ou\s*=\s*([^\n]*
 
 _E_RE = re.compile(r"\[\[E\]\]([^\n]*)")
 _R_RE = re.compile(r"\[\[R\]\]([^\n]*)")
+_B_RE = re.compile(r"\[\[B\]\]([^\n]*)")
 REVIEW_CAUSES = ("数据", "逻辑", "随机", "不可得", "无误")
 EV_CATS = ("盘口", "欧赔", "首发伤停", "同赔", "新闻", "战意", "近期", "其他")
 
@@ -270,6 +295,33 @@ def _parse_ev(raw: str, side_of: Dict[str, str]) -> Dict[str, Any]:
     return out
 
 
+def _parse_bet(raw: str) -> Optional[Dict[str, Any]]:
+    """[[B]] 玩法=让球; 方向=下盘; 线=+0.25; 水=0.89; 公司=Pinnacle; 档位=小注 -> dict; 不下注/格式不对返回 None。"""
+    kv = {}
+    for part in re.split(r"[;；]", raw or ""):
+        k, _, v = part.partition("=")
+        if v:
+            kv[k.strip()] = v.strip()
+    mk = kv.get("玩法")
+    if mk not in ("让球", "大小球"):
+        return None
+    pick = kv.get("方向")
+    if pick not in (("上盘", "下盘") if mk == "让球" else ("大球", "小球")):
+        return None
+    try:
+        line, water = float(kv.get("线", "").replace("＋", "+")), float(kv.get("水", ""))
+    except ValueError:
+        return None
+    if not (0.3 < water < 3):
+        return None
+    out: Dict[str, Any] = {"market": mk, "pick": pick, "line": line, "water": water}
+    if kv.get("公司"):
+        out["book"] = kv["公司"][:20]
+    if kv.get("档位") in ("可下", "小注", "观望"):
+        out["level"] = kv["档位"]
+    return out
+
+
 def extract_verdict(text: str):
     """取出模型输出的 [[V]] 结构化倾向行(以及其后可选的 [[E]] 证据清单行), 返回 (去掉这些行后的正文, verdict dict 或 None)。"""
     text = text or ""
@@ -283,6 +335,10 @@ def extract_verdict(text: str):
             if mm and mm.group(1) in REVIEW_CAUSES:
                 rev[key] = mm.group(1)
         return clean_r, ({"review": rev} if rev else None)
+    bm = _B_RE.search(text)
+    bet = _parse_bet(bm.group(1)) if bm else None
+    if bm:
+        text = (text[:bm.start()] + text[bm.end():])
     em = _E_RE.search(text)
     e_raw = em.group(1) if em else ""
     if em:
@@ -307,6 +363,8 @@ def extract_verdict(text: str):
         ev = _parse_ev(e_raw, {"ah": ah, "ou": ou})
         if ev:
             v["ev"] = ev
+    if bet:
+        v["bet"] = bet
     return clean, v
 
 
@@ -368,6 +426,8 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     reason = None
     if wants_refresh(text) and "review" not in want and "live" not in want:        # 复盘/实时分析时抓赛前盘口没有意义(开赛后的滚球变动会被剔除)
         reason = "正在抓取最新盘口赔率(约 15-30 秒)…"
+    elif _BET_RE.search(text or "") and not _in_progress(match_id):          # 投注建议要用最新水位
+        reason = "投注建议需要最新水位,正在抓取最新盘口赔率(约 15-30 秒)…"
     elif "odds" in want:
         try:
             from .context import market_freshness
@@ -539,6 +599,8 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
         system += COMP_NOTE
     if "赛后过程数据" in body:
         system += REVIEW_NOTE
+    if _BET_RE.search(text or ""):
+        system += BET_NOTE
     if "【实时数据】" in body and "【赛后过程数据】" not in body:
         system += LIVE_NOTE
     if "bd" in want:

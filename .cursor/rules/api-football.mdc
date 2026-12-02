@@ -32,3 +32,9 @@ alwaysApply: false
   复盘回复末尾 `[[R]] ah=数据|逻辑|随机|不可得|无误; ou=...` 存进 verdict_json.review, 不产生倾向(所有统计/列表都要跳过 review 行); 结算报告里 reviewCauses 累计原因。
 - 时区: match_chat_messages.created_at 是 UTC(MySQL 服务器时区), odds500_ah_ticks.tick_time 是北京时间(无时区), matches.match_timestamp 是 UTC 时间戳。展示/比较前先统一。
 - 开赛后才发出的倾向不是预测: 列表卡片取"开赛前最后一次", 结算报告里排除(lateExcluded)。
+
+## 实时数据按需抓取 / 投注建议
+- `api_football/live_now.py`: 聊天里问到实时/滚球、或本场正在进行(开球后 3h15m 内)时, 一场 2 个请求取比分/分钟/事件/技术统计/滚球亚盘大小球, 20 秒缓存, 同时写 af_live_snapshots/af_live_events(与后台每分钟记录共用 `live.save_one`)。盘口超 3 分钟没更新或亚盘两边水位之比>1.35 在数据区标出, 不让模型据此给买点。亚盘线口径: 对整场最终比分的让球, 负=主让。
+- 投注建议(快捷提问): 触发词 `_BET_RE`, 带上 odds/f6/inj/lineup/recent/arts, 未开赛时强制抓最新盘口; 提示词 BET_NOTE 要求候选方案表 + 选最好的一个或"观望+等什么条件"。
+  价格口径: 主线期望只用【最优价】(相对 Pinnacle 去水); 【亚盘各线保本水位】来自同盘口历史净胜分布, 是相对历史平均而不是本场市场价, 只能比较各线宽松程度, 不能说"正期望"(这一点踩过坑: 模型曾据它说某方向"唯一为正")。大小球各线保本水位由本场市场 μ 推出, 可以和盘上水位比。
+  方案记录: 回复末尾 `[[B]] 玩法=让球|大小球|不下注; 方向; 线; 水; 公司; 档位` 存进 verdict_json.bet, 同赔列表卡片显示"方案"并赛后用 `edge.settle_bet` 结算(开赛后发出的不结算)。

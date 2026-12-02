@@ -249,3 +249,25 @@ def tally(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     n = len(rows)
     return {"n": n, "hit": round(wins / (wins + loss) * 100, 1) if wins + loss else None,
             "roi": round(sum(r["units"] for r in rows) / n * 100, 1) if n else None}
+
+
+def settle_bet(bet: Dict[str, Any], snap_ah_line, hs: int, as_: int) -> Optional[Dict[str, Any]]:
+    """结算投注方案([[B]] 行)。bet: {market: 让球/大小球, pick: 上盘/下盘/大球/小球, line, water}。
+    让球: line 为该方向所在队的让球数(负=让球, 正=受让), pick 的上下盘相对方案发出时的主线(snap_ah_line 正=主让); 水位为港式。"""
+    water, line = _f(bet.get("water")), _f(bet.get("line"))
+    if water is None or line is None or water <= 0:
+        return None
+    pick = bet.get("pick")
+    if bet.get("market") == "大小球" and pick in ("大球", "小球"):
+        over = _word([(hs + as_) - x for x in _halves(line)])
+        word = over if pick == "大球" else _INV[over]
+    elif bet.get("market") == "让球" and pick in ("上盘", "下盘"):
+        base = _f(snap_ah_line)
+        if base is None or base == 0:
+            return None
+        pick_home = (pick == "上盘") == (base > 0)
+        d = (hs - as_) if pick_home else (as_ - hs)
+        word = _word([d + x for x in _halves(line)])
+    else:
+        return None
+    return {"word": word, "units": round(_units(word, water), 3)}

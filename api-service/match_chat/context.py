@@ -655,6 +655,10 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
             mt = margin_text(h_now, home_n, away_n)
             if mt:
                 L.append(mt)
+                from .margin_dist import ah_lines_text
+                alt = ah_lines_text(h_now, home_n, away_n)
+                if alt:
+                    L.append(alt)
             pt = prior_text(euro_c, home_n, away_n)
             if pt:
                 L.append(pt)
@@ -830,7 +834,7 @@ def render_text(it: Dict[str, Any], pred: Optional[Dict[str, Any]], arts: Option
     return "\n".join(L)
 
 
-_HEAD_KEY = (("比赛", "id"), ("盘口", "odds"), ("欧赔", "odds"), ("大小球", "odds"), ("其他公司", "odds"), ("水位参考", "odds"), ("赢盘基准", "odds"), ("市场先验", "odds"), ("最优价", "odds"), ("历史信号", "odds"), ("同盘口水位", "odds"), ("同盘口历史", "odds"), ("历史同赔", "f6"), ("七因子", "pred"), ("公众号文章", "arts"), ("伤停", "inj"), ("官方首发", "lineup"), ("同赛事阵容", "lineup"), ("战意", "odds"), ("裁判", "ref"), ("北单盘口", "bd"), ("近期总进球", "recent"), ("客场旅途", "recent"),
+_HEAD_KEY = (("比赛", "id"), ("盘口", "odds"), ("欧赔", "odds"), ("大小球", "odds"), ("其他公司", "odds"), ("水位参考", "odds"), ("赢盘基准", "odds"), ("市场先验", "odds"), ("最优价", "odds"), ("历史信号", "odds"), ("同盘口水位", "odds"), ("同盘口历史", "odds"), ("亚盘各线", "odds"), ("历史同赔", "f6"), ("七因子", "pred"), ("公众号文章", "arts"), ("伤停", "inj"), ("官方首发", "lineup"), ("同赛事阵容", "lineup"), ("战意", "odds"), ("裁判", "ref"), ("北单盘口", "bd"), ("近期总进球", "recent"), ("客场旅途", "recent"),
              ("交锋历史", "h2h"), ("赛前联赛积分", "recent"), ("主队近期战绩", "recent"), ("客队近期战绩", "recent"), ("未来赛程", "recent"), ("赛程密度", "recent"))
 SECTION_LABEL = {"odds": "盘口赔率", "f6": "历史同赔", "pred": "七因子预测", "h2h": "交锋历史",
                  "recent": "近期战绩与赛程", "arts": "关联文章", "inj": "伤停", "lineup": "官方首发", "ref": "裁判", "bd": "北单盘口", "review": "赛后复盘数据", "live": "实时数据"}

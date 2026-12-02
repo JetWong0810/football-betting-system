@@ -88,6 +88,10 @@ def latest_verdicts(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, A
         if v.get("review"):
             continue
         at = (r["created_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M") if r.get("created_at") else None
+        ts_ = calendar.timegm(r["created_at"].timetuple()) if r.get("created_at") else None
+        if v.get("bet"):
+            out.setdefault(str(r["match_id"]), {}).setdefault("bet", []).append({
+                "pick": v["bet"]["pick"], "bet": v["bet"], "at": at, "ts": ts_, "snap": v.get("snap") or {}, "msgId": r["id"]})
         for k, ok in (("ah", ("上盘", "下盘", "不确定")), ("ou", ("大球", "小球", "不确定"))):
             if v.get(k) in ok:
                 snap = (v.get("snap") or {}).get(k) or {}

@@ -172,6 +172,21 @@ def verdict_cards(user_id: int, match_ids: List[str]) -> Dict[str, Dict[str, Any
             for k, entries in d.items():
                 v, late = _pick_entry(entries, ko)
                 snap = v.get("snap") or {}
+                if k == "bet":
+                    b = v["bet"]
+                    item = {"pick": b["pick"], "market": b["market"], "line": b["line"], "water": b["water"], "level": b.get("level"),
+                            "book": b.get("book"), "at": v.get("at")}
+                    base_ = _f((snap.get("ah") or {}).get("line"))
+                    if b["market"] == "让球" and base_:
+                        item["pickHome"] = (b["pick"] == "上盘") == (base_ > 0)
+                    if late:
+                        item["late"] = True
+                    elif sc is not None:
+                        res = edge.settle_bet(b, (snap.get("ah") or {}).get("line"), sc[0], sc[1])
+                        if res:
+                            item["word"], item["result"], item["units"] = res["word"], _HIT.get(res["word"]), res["units"]
+                    card[k] = item
+                    continue
                 item: Dict[str, Any] = {"pick": v["pick"], "strength": v.get("strength"), "at": v.get("at")}
                 if late:
                     item["late"] = True
