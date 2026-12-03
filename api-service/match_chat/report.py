@@ -25,6 +25,13 @@ def _score(cur, match_id: str) -> Optional[Tuple[int, int]]:
             if a.strip().isdigit() and b.strip().isdigit():
                 return int(a), int(b)
         return None
+    if match_id.startswith("af_"):               # 自选比赛: af_match 的常规时间比分(加时/点球大战的比赛亚盘按 90 分钟结算, 这里取不到, 不结算)
+        cur.execute("SELECT m.home_goals hs, m.away_goals a, m.status st FROM af_fixture_map f JOIN af_match m ON m.af_fixture_id=f.af_fixture_id "
+                    "WHERE f.match_id=%s", (match_id,))
+        r = cur.fetchone()
+        if r and r.get("st") == "FT" and r.get("hs") is not None and r.get("a") is not None:
+            return int(r["hs"]), int(r["a"])
+        return None
     cur.execute("SELECT home_score hs, away_score a FROM matches WHERE match_id=%s", (match_id,))
     r = cur.fetchone()
     if r and r.get("hs") is not None and r.get("a") is not None:

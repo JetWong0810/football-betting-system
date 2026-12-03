@@ -43,6 +43,9 @@ def _kickoff(match_id: str) -> Optional[float]:
         if not (r and r.get("t")) and str(match_id).startswith("bd_"):          # 北单场次的开赛时间在 bd_matches
             cur.execute("SELECT kickoff_ts t FROM bd_matches WHERE match_id=%s", (match_id,))
             r = cur.fetchone()
+        if not (r and r.get("t")) and str(match_id).startswith("af_"):          # 自选比赛的开赛时间在 af_match
+            cur.execute("SELECT m.match_ts t FROM af_fixture_map f JOIN af_match m ON m.af_fixture_id=f.af_fixture_id WHERE f.match_id=%s", (match_id,))
+            r = cur.fetchone()
     return float(r["t"]) if r and r.get("t") else None
 
 

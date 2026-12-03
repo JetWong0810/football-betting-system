@@ -252,6 +252,15 @@ NO_WEB_OU_NOTE = """
 """
 
 
+AF_NOTE = """
+## 本场是自选比赛(不在竞彩/北单里)
+- 数据区的数据全部来自 API-Football:盘口是接口里多家公司的当前赔率(只有当前值,没有开盘到即时的变动,不能判断升降盘或资金流向;各线实际水位见【各线实际水位】),近期战绩和交锋也是接口数据。
+- 本场没有历史同赔、七因子预测、关联公众号文章、500.com 盘口逐次变动;用户问到就如实说明不提供,不要编造。
+- 球队名是英文(能对上的会附中文)。新闻、发布会、战意、天气、预计首发等数据区没有的内容,请用 web_search 联网查,并标注来源站点和日期;搜不到就说没查到。
+- 数据区没有盘口时,可以让用户把盘口线和水位直接告诉你,你按系统公式算保本水位;不要拿别的比赛的盘口替代。
+"""
+
+
 BD_NOTE = """
 ## 本场是北单(非竞彩)场次
 - 本场没有历史同赔、七因子预测、关联公众号文章;不要提这些,用户问到就说明北单场次不提供。可载入的只有:盘口赔率(多家公司亚盘/欧赔/大小球及逐次变动)、交锋历史、近期战绩、未来赛程、赛前联赛积分。
@@ -424,7 +433,18 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     # 实时抓取: 用户明确要求, 或已关联盘口且临近开赛数据已滞后(自动)
     refresh = None
     reason = None
-    if wants_refresh(text) and "review" not in want and "live" not in want:        # 复盘/实时分析时抓赛前盘口没有意义(开赛后的滚球变动会被剔除)
+    af = match_id.startswith("af_")            # 自选比赛: 盘口来自 API-Football, 没有 500.com 抓取
+    if af:
+        if ("odds" in want or _BET_RE.search(text or "")) and (wants_refresh(text) or _BET_RE.search(text or "")) and not _in_progress(match_id):
+            yield {"type": "status", "text": "正在更新 API-Football 赛前赔率…"}
+            try:
+                from api_football import af_odds
+                from api_football.custom import fixture_id_of
+                _o = af_odds.fetch(fixture_id_of(match_id), force=True)
+                yield {"type": "status", "text": "最新赔率已取到" if _o.get("ok") else "接口没有这场的赔率"}
+            except Exception as e:  # noqa: BLE001
+                logger.warning("自选比赛赔率更新异常 %s: %s", match_id, e)
+    elif wants_refresh(text) and "review" not in want and "live" not in want:        # 复盘/实时分析时抓赛前盘口没有意义(开赛后的滚球变动会被剔除)
         reason = "正在抓取最新盘口赔率(约 15-30 秒)…"
     elif _BET_RE.search(text or "") and not _in_progress(match_id):          # 投注建议要用最新水位
         reason = "投注建议需要最新水位,正在抓取最新盘口赔率(约 15-30 秒)…"
@@ -596,6 +616,8 @@ def run_turn(user_id: int, match_id: str, text: str, images: List[Dict[str, str]
     system = SYSTEM_TMPL.format(ident=ident, data=data)
     if bd:
         system += BD_NOTE
+    if af:
+        system += AF_NOTE
     if "同赛事阵容对比" in body:
         system += COMP_NOTE
     if "赛后过程数据" in body:

@@ -497,7 +497,7 @@ def ou_reading(line: Optional[float]) -> str:
 _P_GRID = (0.50, 0.52, 0.55, 0.58, 0.60)
 
 
-def breakeven_text(label_a: str, w_a, label_b: str, w_b) -> str:
+def breakeven_text(label_a: str, w_a, label_b: str, w_b, src: str = "Bet365") -> str:
     """盈亏平衡水位: 有效胜率 p(赢半按 0.5 计入)下, 港式水位 w 至少为 (1-p)/p 才不亏。并对照当前两边水位。"""
     row = "/".join(f"{round(p * 100)}%→{(1 - p) / p:.2f}" for p in _P_GRID)
     cur = []
@@ -506,7 +506,7 @@ def breakeven_text(label_a: str, w_a, label_b: str, w_b) -> str:
             cur.append(f"{lab}{float(w):.2f}(需有效胜率≥{100 / (1 + float(w)):.1f}%)")
         except (TypeError, ValueError):
             pass
-    tail = f";Bet365 当前水位 {' '.join(cur)}" if cur else ""
+    tail = f";{src} 当前水位 {' '.join(cur)}" if cur else ""
     return f"有效胜率→所需最低港式水位(简化估算): {row}{tail}"
 
 
@@ -601,23 +601,30 @@ def _odd_open(kind: str, i: Dict[str, Any]) -> str:
     return ""
 
 
-def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
-    """多家公司亚盘 / 欧赔 / 大小球 + Bet365 亚盘逐次变动。只读缓存,无联网。竞彩赔率口径不同,不纳入。"""
+def render_market(match_id: str, match: Dict[str, Any], override: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
+    """多家公司亚盘 / 欧赔 / 大小球 + Bet365 亚盘逐次变动。只读缓存,无联网。竞彩赔率口径不同,不纳入。
+    override: 自选比赛(不在竞彩/北单)传入 {asian, euro, ou} 公司列表(来自 API-Football 赔率), 跳过所有竞彩缓存的读取。"""
     from zgzcw_cache import get_fenxi_cache, list_ah_ticks, load_predict_inputs, _companies
-    cache = get_fenxi_cache(match_id) or {}
-    _, asian, euro = load_predict_inputs(match)
-    euro_c = [x for x in ((euro or {}).get("companies") or []) if x.get("bookmaker") != "竞彩官方"]
-    ou_c = _companies(cache.get("ou_json"))
-    from zgzcw_cache import list_o500_ticks
     ov: Dict[str, int] = {}
-    try:
-        asian, ov["asian"] = overlay_500(match_id, "asian", list(asian or []))
-        ou_c, ov["ou"] = overlay_500(match_id, "ou", ou_c)
-        euro_c, ov["euro"] = overlay_500(match_id, "euro", euro_c)
-    except Exception:  # noqa: BLE001  500.com 数据不可用时沿用足彩网快照
-        pass
-    ko = _kickoff_str(match_id)
-    ticks, _ = pick_ticks(list_o500_ticks("asian", match_id, "Bet365"), list_ah_ticks(match_id, cid=2), ko)
+    prim = (override or {}).get("primary", "Bet365")          # 取主线/快照用的公司: 竞彩比赛 Bet365, 自选比赛(接口公司多、Bet365 阶梯不全) Pinnacle
+    if override is not None:
+        cache: Dict[str, Any] = {}
+        asian, euro_c, ou_c = list(override.get("asian") or []), list(override.get("euro") or []), list(override.get("ou") or [])
+        ticks: List[Dict[str, Any]] = []
+    else:
+        cache = get_fenxi_cache(match_id) or {}
+        _, asian, euro = load_predict_inputs(match)
+        euro_c = [x for x in ((euro or {}).get("companies") or []) if x.get("bookmaker") != "竞彩官方"]
+        ou_c = _companies(cache.get("ou_json"))
+        from zgzcw_cache import list_o500_ticks
+        try:
+            asian, ov["asian"] = overlay_500(match_id, "asian", list(asian or []))
+            ou_c, ov["ou"] = overlay_500(match_id, "ou", ou_c)
+            euro_c, ov["euro"] = overlay_500(match_id, "euro", euro_c)
+        except Exception:  # noqa: BLE001  500.com 数据不可用时沿用足彩网快照
+            pass
+        ko = _kickoff_str(match_id)
+        ticks, _ = pick_ticks(list_o500_ticks("asian", match_id, "Bet365"), list_ah_ticks(match_id, cid=2), ko)
     n = {"asian": len(asian or []), "euro": len(euro_c), "ou": len(ou_c), "ticks": len(ticks)}
     snap_ah: Optional[Dict[str, Any]] = None
     snap_ou: Optional[Dict[str, Any]] = None
@@ -631,10 +638,14 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
     L.append(f"\n【盘口】亚盘·多家公司初盘→即时盘{ts('asian_fetched_at')}"
              + (f";其中 {ov.get('asian')} 家来自 500.com 实时抓取(以其「最新变动」时间为准)" if ov.get("asian") else "")
              + "。盘口用文字表示:主让=主队让球,主受让=主队受让;水位为主队水/客队水。")
-    try:
-        L.append(freshness_text(market_freshness(match_id)))
-    except Exception:  # noqa: BLE001  新鲜度失败不影响其余内容
-        pass
+    if override is None:
+        try:
+            L.append(freshness_text(market_freshness(match_id)))
+        except Exception:  # noqa: BLE001  新鲜度失败不影响其余内容
+            pass
+    else:
+        L.append("(数据来源 API-Football 赛前赔率: 只有当前值,没有开盘到即时的变动,不能判断盘口升降或资金流向;"
+                 + override.get("note", "") + ")")
     # 盘口读法: 当前主流盘(优先 Bet365 最新变动), 预先算好结算与去水概率, 不让模型现推上下盘/赢半输半
     try:
         from zgzcw_cache import list_ou_ticks as _lou
@@ -642,13 +653,13 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
         h_now = ticks[0].get("handicap") if ticks else None
         w_h = (ticks[0].get("home"), ticks[0].get("away")) if ticks else (None, None)
         if h_now is None:
-            b = next((a for a in (asian or []) if a.get("bookmaker") == "Bet365"), None)
+            b = next((a for a in (asian or []) if a.get("bookmaker") == prim), None)
             if b:
                 cu = b.get("current") or {}
                 h_now, w_h = cu.get("handicap"), (cu.get("home"), cu.get("away"))
         r1 = ah_reading(h_now, home_n, away_n)
         if r1:
-            L.append("【盘口读法】" + r1 + devig_text(h_now, home_n, away_n, w_h[0], w_h[1]))
+            L.append("【盘口读法】" + r1 + devig_text(h_now, home_n, away_n, w_h[0], w_h[1], prim))
             L.append(BASE_RATE_TEXT)
             from .edge import best_price_text, prior_text, signal_text, water_signal_text
             from .margin_dist import margin_text
@@ -662,29 +673,33 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
             pt = prior_text(euro_c, home_n, away_n)
             if pt:
                 L.append(pt)
-            L.append("【水位参考·亚盘】" + breakeven_text(f"{home_n}水", w_h[0], f"{away_n}水", w_h[1]))
+            L.append("【水位参考·亚盘】" + breakeven_text(f"{home_n}水", w_h[0], f"{away_n}水", w_h[1], prim))
             bt = best_price_text(asian, home_n, away_n)
             if bt:
                 L.append(bt)
-            b365 = next((a for a in (asian or []) if a.get("bookmaker") == "Bet365"), None)
-            if b365:
-                L.append(signal_text((b365.get("initial") or {}).get("handicap"), h_now, home_n, away_n))
-            L.append(water_signal_text(asian, home_n, away_n))
-            snap_ah = {"line": h_now, "home": w_h[0], "away": w_h[1], "src": "Bet365",
+            b365 = next((a for a in (asian or []) if a.get("bookmaker") == prim), None)
+            if override is None:          # 自选比赛没有开盘到即时的变动, 升降盘/水位变动信号和历史分组都不适用
+                if b365:
+                    L.append(signal_text((b365.get("initial") or {}).get("handicap"), h_now, home_n, away_n))
+                L.append(water_signal_text(asian, home_n, away_n))
+            snap_ah = {"line": h_now, "home": w_h[0], "away": w_h[1], "src": prim,
                        "open": ((b365 or {}).get("initial") or {}).get("handicap")}
-        ot, _ = pick_ticks(list_o500_ticks("overunder", match_id, "Bet365"), _lou(match_id, 2), ko)
+        if override is None:
+            ot, _ = pick_ticks(list_o500_ticks("overunder", match_id, "Bet365"), _lou(match_id, 2), ko)
+        else:
+            ot = []
         o_line, o_w = (ot[0].get("line"), (ot[0].get("over"), ot[0].get("under"))) if ot else (None, (None, None))
         if o_line is None:
-            b = next((o for o in ou_c if o.get("bookmaker") == "Bet365"), None)
+            b = next((o for o in ou_c if o.get("bookmaker") == prim), None)
             if b:
                 cu = b.get("current") or {}
                 o_line, o_w = cu.get("line"), (cu.get("over"), cu.get("under"))
         r2 = ou_reading(o_line)
         if r2:
             nv = _novig(*o_w)
-            L.append(r2 + (f"(Bet365 最新水位去水后 大球/小球概率 {nv};与 50% 的偏离在 3 个百分点内属定价噪音,不单独作为方向依据)" if nv else ""))
-            L.append("【水位参考·大小球】" + breakeven_text("大球水", o_w[0], "小球水", o_w[1]))
-            snap_ou = {"line": o_line, "over": o_w[0], "under": o_w[1], "src": "Bet365"}
+            L.append(r2 + (f"({prim} 最新水位去水后 大球/小球概率 {nv};与 50% 的偏离在 3 个百分点内属定价噪音,不单独作为方向依据)" if nv else ""))
+            L.append("【水位参考·大小球】" + breakeven_text("大球水", o_w[0], "小球水", o_w[1], prim))
+            snap_ou = {"line": o_line, "over": o_w[0], "under": o_w[1], "src": prim}
     except Exception:  # noqa: BLE001  盘口读法/先验等附加块失败不影响主体, 但必须留日志, 否则后面的块会被静默吞掉
         logger.exception("盘口读法/先验/最优价生成失败 %s", match_id)
     up = down = same = 0
@@ -697,12 +712,16 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
             mv, up = "升盘(主队更被看好)", up + 1
         elif hc < hi:
             mv, down = "降盘(主队热度下降)", down + 1
+        elif a.get("src_af"):
+            mv = "(无开盘对比)"
         else:
             mv, same = "盘口不变", same + 1
         L.append(f"- {a.get('bookmaker')}: {_ah_txt(hi, i.get('handicapText'))}→{_ah_txt(hc, cu.get('handicapText'))} | {mv} | "
                  f"主水{_w(i.get('home'), cu.get('home'))} 客水{_w(i.get('away'), cu.get('away'))}"
-                 + (f" | 最新变动 {str(a.get('asof'))[5:16]}" if a.get("src500") else " | 来源足彩网快照") + _odd_open("asian", i))
-    if asian:
+                 + (f" | 最新变动 {str(a.get('asof'))[5:16]}" if a.get("src500") else " | 来源 API-Football 当前赔率" if a.get("src_af") else " | 来源足彩网快照") + _odd_open("asian", i))
+    if asian and override is not None:
+        L.append(f"(共 {len(asian)} 家公司,同一条线上的水位对比见下方【最优价】和【各线实际水位】)")
+    elif asian:
         L.append(f"汇总: {len(asian)}家公司中 升盘{up} 降盘{down} 不变{same}")
     else:
         L.append("(暂无亚盘抓取数据)")
@@ -741,7 +760,7 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
         for o in ou_c:
             i, cu = o.get("initial") or {}, o.get("current") or {}
             L.append(f"- {o.get('bookmaker')}: {i.get('line')}→{cu.get('line')} | 大水{_w(i.get('over'), cu.get('over'))} 小水{_w(i.get('under'), cu.get('under'))}"
-                     + (f" | 最新变动 {str(o.get('asof'))[5:16]}" if o.get("src500") else " | 来源足彩网快照") + _odd_open("ou", i))
+                     + (f" | 最新变动 {str(o.get('asof'))[5:16]}" if o.get("src500") else " | 来源 API-Football 当前赔率" if o.get("src_af") else " | 来源足彩网快照") + _odd_open("ou", i))
         delta_mu, delta_note = 0.0, ""
         try:
             from api_football.standings import render as render_stakes, stakes as stakes_of
@@ -760,7 +779,7 @@ def render_market(match_id: str, match: Dict[str, Any]) -> Tuple[str, Dict[str, 
                 L.append(ob)
         except Exception:  # noqa: BLE001  概率分布算不出来不影响其余内容
             logger.exception("大小球概率分布计算失败")
-    paths, pn = render_tick_paths(match_id)
+    paths, pn = ("", 0) if override is not None else render_tick_paths(match_id)
     if paths:
         L.append(paths)
         n["ticks"] += pn
@@ -834,7 +853,7 @@ def render_text(it: Dict[str, Any], pred: Optional[Dict[str, Any]], arts: Option
     return "\n".join(L)
 
 
-_HEAD_KEY = (("比赛", "id"), ("盘口", "odds"), ("欧赔", "odds"), ("大小球", "odds"), ("其他公司", "odds"), ("水位参考", "odds"), ("赢盘基准", "odds"), ("市场先验", "odds"), ("最优价", "odds"), ("历史信号", "odds"), ("同盘口水位", "odds"), ("同盘口历史", "odds"), ("亚盘各线", "odds"), ("历史同赔", "f6"), ("七因子", "pred"), ("公众号文章", "arts"), ("伤停", "inj"), ("官方首发", "lineup"), ("同赛事阵容", "lineup"), ("战意", "odds"), ("裁判", "ref"), ("北单盘口", "bd"), ("近期总进球", "recent"), ("客场旅途", "recent"),
+_HEAD_KEY = (("比赛", "id"), ("盘口", "odds"), ("欧赔", "odds"), ("大小球", "odds"), ("其他公司", "odds"), ("水位参考", "odds"), ("赢盘基准", "odds"), ("市场先验", "odds"), ("最优价", "odds"), ("历史信号", "odds"), ("同盘口水位", "odds"), ("同盘口历史", "odds"), ("亚盘各线", "odds"), ("各线实际水位", "odds"), ("历史同赔", "f6"), ("七因子", "pred"), ("公众号文章", "arts"), ("伤停", "inj"), ("官方首发", "lineup"), ("同赛事阵容", "lineup"), ("战意", "odds"), ("裁判", "ref"), ("北单盘口", "bd"), ("近期总进球", "recent"), ("客场旅途", "recent"),
              ("交锋历史", "h2h"), ("赛前联赛积分", "recent"), ("主队近期战绩", "recent"), ("客队近期战绩", "recent"), ("未来赛程", "recent"), ("赛程密度", "recent"))
 SECTION_LABEL = {"odds": "盘口赔率", "f6": "历史同赔", "pred": "七因子预测", "h2h": "交锋历史",
                  "recent": "近期战绩与赛程", "arts": "关联文章", "inj": "伤停", "lineup": "官方首发", "ref": "裁判", "bd": "北单盘口", "review": "赛后复盘数据", "live": "实时数据"}
@@ -913,6 +932,9 @@ def build_context(match_id: str) -> Dict[str, Any]:
     if str(match_id).startswith("bd_"):          # 北单(非竞彩)场次: 只有盘口赔率+交锋/战绩, 无同赔/七因子
         from .bd_context import build_bd_context
         return build_bd_context(match_id)
+    if str(match_id).startswith("af_"):          # 自选比赛(任意一场 API-Football 比赛): 全部来自 API-Football
+        from .af_context import build_af_context
+        return build_af_context(match_id)
     row = _load_match_row(match_id)
     it = _load_item(match_id, row)
     if not it:

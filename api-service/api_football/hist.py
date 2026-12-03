@@ -80,7 +80,7 @@ def save_detail(p: Dict[str, Any]) -> None:
         cur.execute(
             """INSERT INTO af_match (af_fixture_id, league_id, season, round, match_ts, home_id, away_id, venue_id, referee, status,
                  home_goals, away_goals, ht_home, ht_away, has_stats) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-               ON DUPLICATE KEY UPDATE status=VALUES(status), home_goals=VALUES(home_goals), away_goals=VALUES(away_goals),
+               ON DUPLICATE KEY UPDATE match_ts=VALUES(match_ts), status=VALUES(status), home_goals=VALUES(home_goals), away_goals=VALUES(away_goals),
                  ht_home=VALUES(ht_home), ht_away=VALUES(ht_away), has_stats=VALUES(has_stats), venue_id=VALUES(venue_id), referee=VALUES(referee)""",
             (m["fixture_id"], m["league_id"], m["season"], m["round"], m["ts"], m["home_id"], m["away_id"], m["venue_id"], m["referee"],
              m["status"], m["hg"], m["ag"], m["hth"], m["hta"], m["has_stats"]))

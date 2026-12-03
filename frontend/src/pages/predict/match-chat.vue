@@ -86,7 +86,7 @@
     <view class="mc-bottom">
       <view v-if="quickOpen" class="mc-qpanel">
         <scroll-view scroll-y class="mc-qscroll">
-          <view v-for="g in quickGroups" :key="g.name" class="mc-qgroup">
+          <view v-for="g in quickGroupsV" :key="g.name" class="mc-qgroup">
             <text class="mc-qname">{{ g.name }}<text v-if="g.web" class="mc-qweb">联网</text></text>
             <view class="mc-qitems">
               <text v-for="q in g.items" :key="q.t" class="mc-chip" :class="{ off: streaming, web: q.web }" @tap="quickSend(q)">{{ q.t }}</text>
@@ -97,7 +97,7 @@
       <scroll-view class="mc-quick" scroll-x :show-scrollbar="false">
         <view class="mc-quick-in">
           <text class="mc-chip all" :class="{ on: quickOpen }" @tap="quickOpen = !quickOpen">{{ quickOpen ? '收起' : '全部提问' }}</text>
-          <text v-for="q in quick" :key="q.t" class="mc-chip" :class="{ off: streaming }" @tap="quickSend(q)">{{ q.t }}</text>
+          <text v-for="q in quickV" :key="q.t" class="mc-chip" :class="{ off: streaming }" @tap="quickSend(q)">{{ q.t }}</text>
         </view>
       </scroll-view>
       <view class="mc-composer" :class="{ focus: focused, busy: streaming }">
@@ -264,6 +264,11 @@ const nextQs = computed(() => {
   return last && last.role === 'assistant' ? splitNext(last.content).next : []
 })
 
+// 自选比赛(编号 af_ 开头)没有历史同赔、七因子预测、关联文章和北单数据, 这几个快捷提问不显示
+const isAf = computed(() => String(matchId.value || '').startsWith('af_'))
+const JCZQ_ONLY = ['同赔盘路', '七因子预测', '关联文章', '北单盘口']
+const quickGroupsV = computed(() => (isAf.value ? quickGroups.map((g) => ({ ...g, items: g.items.filter((i) => !JCZQ_ONLY.includes(i.t)) })).filter((g) => g.items.length) : quickGroups))
+const quickV = computed(() => (isAf.value ? quick.filter((i) => !JCZQ_ONLY.includes(i.t)) : quick))
 const quickOpen = ref(false)
 const quickSend = (q) => {
   if (streaming.value) return
@@ -275,6 +280,13 @@ const examples = ['双方首发阵容出来了吗?', '请关联本场盘口和�
 const ctxRows = computed(() => {
   const c = ctx.value
   if (!c) return []
+  if (c.af) {
+    return [
+      { k: '盘口赔率', ok: c.asian + c.euro > 0, v: c.asian + c.euro > 0 ? `API-Football 多家公司当前赔率:亚盘 ${c.asian} 家 / 欧赔 ${c.euro} 家 / 大小球 ${c.ou} 家(无开盘变动)` : '接口没有这场的赛前赔率' },
+      { k: '交锋/战绩', ok: c.homeRecent + c.awayRecent > 0, v: `交锋 ${c.h2h} 场,主 ${c.homeRecent} / 客 ${c.awayRecent} 场近期战绩(含所有赛事)` },
+      { k: '阵容/伤停/裁判', ok: true, v: '提问时按需从 API-Football 获取(官方首发开赛前约 1 小时公布)' },
+    ]
+  }
   if (c.bd) {
     return [
       { k: '盘口赔率', ok: c.asian + c.euro > 0, v: c.asian + c.euro > 0 ? `亚盘 ${c.asian} 家 / 欧赔 ${c.euro} 家 / 大小球 ${c.ou} 家,Bet365 亚盘变动 ${c.ticks} 次` : '尚未抓取,说"抓取本场最新的盘口赔率数据"' },

@@ -18,6 +18,9 @@
           <view class="art-btn" @tap="goArticles">
             <view class="ico ico-doc"></view>
           </view>
+          <view class="art-btn cm-entry" @tap="goCustom">
+            <text class="cm-entry-t">自选</text>
+          </view>
           <view
             class="sim-toggle"
             :class="{ on: simBet.simMode }"
@@ -462,6 +465,10 @@ async function loadArticleCounts(list) {
     const res = await getMatchCounts(list.map((x) => x.matchId))
     articleCounts.value = res.counts || {}
   } catch (e) { /* 角标是锦上添花,失败不打扰 */ }
+}
+function goCustom() {
+  if (!requireAuth()) return
+  uni.navigateTo({ url: '/pages/custom/list' })
 }
 function goArticles() {
   if (!requireAuth()) return
@@ -2187,6 +2194,8 @@ onShow(() => {
 .predict-icon .ico { width: 30rpx; height: 30rpx; color: #fff; }
 .art-btn { display: flex; align-items: center; justify-content: center; width: 48rpx; height: 48rpx; border-radius: 6rpx; border: 1rpx solid rgba(255,255,255,0.35); color: rgba(255,255,255,0.9); flex-shrink: 0; }
 .art-btn .ico { width: 28rpx; height: 28rpx; }
+.cm-entry { width: auto; padding: 0 12rpx; }
+.cm-entry-t { font-size: 22rpx; color: rgba(255,255,255,0.95); }
 .art-icon { position: relative; display: flex; align-items: center; justify-content: center; width: 48rpx; height: 48rpx; margin-right: 10rpx; border-radius: 6rpx; border: 1rpx solid #ddd6fe; background: #f5f3ff; color: #7c3aed; flex-shrink: 0; }
 .art-icon:active { opacity: 0.75; }
 .art-icon .ico { width: 28rpx; height: 28rpx; }
