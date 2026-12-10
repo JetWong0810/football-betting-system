@@ -109,12 +109,25 @@ def _system_ah_close(cur, match_id: str) -> Optional[float]:
     return float(r["close_handicap"]) if r and r.get("close_handicap") is not None else None
 
 
+def _system_ou_close(cur, match_id: str) -> Optional[float]:
+    """系统库大小球终盘线: Bet365 最后一档, 缺则 Pinnacle/澳门。"""
+    for t, co in (("jczq_ou_ticks", "Bet365"), ("odds500_ou_ticks", "Pinnacle"), ("odds500_ou_ticks", "澳门"),
+                  ("jczq_ou_ticks", "Pinnacle")):
+        cur.execute(f"SELECT line FROM {t} WHERE match_id=%s AND company=%s AND line IS NOT NULL "
+                    "ORDER BY tick_time DESC LIMIT 1", (match_id, co))
+        r = cur.fetchone()
+        if r:
+            return float(r["line"])
+    return None
+
+
 def settle_pending() -> int:
     """结算所有已完赛比赛上的 pending 倾向,返回结算条数。
 
     - 让球倾向(ah)作者没给盘口线 -> 用系统终盘亚盘结算,并记录 line_source=system;
       终盘缺失时保持 pending,开赛 3 天后仍缺失则 void。
-    - 大小球/竞彩让球没有线 -> void(不猜线)。
+    - 大小球作者没给线 -> 同样用系统大小球终盘线(line_source=system), 缺失规则同让球。
+    - 竞彩让球没有线 -> void(不猜线)。
     """
     import time
     n = 0
@@ -127,8 +140,8 @@ def settle_pending() -> int:
         rows = list(cur.fetchall() or [])
         for r in rows:
             line, src = r["line"], None
-            if r["market"] == "ah" and _parse_line(line) is None:
-                sys_line = _system_ah_close(cur, r["match_id"])
+            if r["market"] in ("ah", "ou") and _parse_line(line) is None:
+                sys_line = (_system_ah_close if r["market"] == "ah" else _system_ou_close)(cur, r["match_id"])
                 if sys_line is None:
                     if time.time() - int(r["match_timestamp"] or 0) > 3 * 86400:
                         cur.execute("UPDATE wx_article_pick SET result='void', settled_at=NOW() WHERE id=%s AND result='pending'", (r["id"],))
