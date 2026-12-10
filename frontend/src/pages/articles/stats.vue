@@ -12,15 +12,16 @@
         <view v-else-if="errText" class="st-state">{{ errText }}</view>
         <view v-else-if="!items.length" class="st-state">暂无公众号数据</view>
 
-        <view v-for="a in items" :key="a.wxid" class="st-card">
+        <view v-for="(a, idx) in items" :key="a.wxid" class="st-card" :class="tier(a)">
           <view class="st-head">
+            <text class="st-rank" :class="{ top: idx < 3 && a.rate !== null }">{{ idx + 1 }}</text>
             <text class="st-name">{{ a.name || a.wxid }}</text>
             <text class="st-n">{{ a.articles }} 篇文章</text>
           </view>
 
           <view class="st-main">
             <view class="st-big">
-              <text class="st-rate" :class="{ dim: !a.enough }">{{ a.rate === null ? '--' : a.rate }}<text v-if="a.rate !== null" class="st-pc">%</text></text>
+              <text class="st-rate">{{ a.rate === null ? '--' : a.rate }}<text v-if="a.rate !== null" class="st-pc">%</text></text>
               <text class="st-big-l">倾向命中率</text>
             </view>
             <view class="st-side">
@@ -84,13 +85,18 @@ const pctOf = (a, n) => {
   const t = a.picks.decided + a.picks.push
   return t ? (n * 100) / t : 0
 }
+const tier = (a) => (a.rate === null ? 't-none' : a.rate >= 65 ? 't-hi' : a.rate >= 50 ? 't-mid' : 't-lo')
 const goReport = (a) => uni.navigateTo({ url: `/pages/articles/report?wxid=${encodeURIComponent(a.wxid)}&name=${encodeURIComponent(a.name || '')}` })
 
 onLoad(async () => {
   if (!requireAuth()) return
   try {
     const res = await getStats()
-    items.value = res.items || []
+    items.value = (res.items || []).slice().sort((x, y) => {
+      const rx = x.rate === null ? -1 : x.rate
+      const ry = y.rate === null ? -1 : y.rate
+      return ry - rx || (y.picks?.decided || 0) - (x.picks?.decided || 0)
+    })
     minSample.value = res.minSample || 30
   } catch (e) {
     if (e?.statusCode !== 401) errText.value = e?.message || '加载失败'
@@ -110,14 +116,20 @@ onLoad(async () => {
 .st-tip-a { font-size: 21rpx; color: #0d9488; font-weight: 600; }
 .st-note { display: block; font-size: 20rpx; color: #92400e; background: #fffbeb; border-radius: 6rpx; padding: 12rpx 16rpx; line-height: 1.7; margin-bottom: 14rpx; }
 
-.st-card { background: #fff; border-radius: 6rpx; padding: 24rpx; margin-bottom: 18rpx; box-shadow: 0 2rpx 10rpx rgba(15, 23, 42, 0.05); }
-.st-head { display: flex; align-items: baseline; justify-content: space-between; }
+.st-card { --c: #94a3b8; --cb: #f1f5f9; position: relative; background: #fff; border-radius: 6rpx; padding: 24rpx 24rpx 22rpx 30rpx; margin-bottom: 18rpx; box-shadow: 0 2rpx 12rpx rgba(15, 23, 42, 0.06); overflow: hidden;
+  &::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 8rpx; background: var(--c); }
+  &.t-hi { --c: #dc2626; --cb: #fef2f2; }
+  &.t-mid { --c: #d97706; --cb: #fffbeb; }
+  &.t-lo { --c: #059669; --cb: #ecfdf5; }
+}
+.st-head { display: flex; align-items: center; gap: 14rpx; }
+.st-rank { min-width: 38rpx; height: 38rpx; line-height: 38rpx; text-align: center; font-size: 22rpx; font-weight: 700; color: #94a3b8; background: #f1f5f9; border-radius: 6rpx; &.top { color: #fff; background: #f59e0b; } }
 .st-name { font-size: 30rpx; font-weight: 700; color: #0f172a; }
-.st-n { font-size: 20rpx; color: #94a3b8; }
+.st-n { margin-left: auto; font-size: 20rpx; color: #94a3b8; }
 
 .st-main { display: flex; align-items: center; gap: 28rpx; margin-top: 18rpx; }
-.st-big { display: flex; flex-direction: column; align-items: center; min-width: 190rpx; }
-.st-rate { font-size: 68rpx; line-height: 1.05; font-weight: 800; color: #0f766e; font-variant-numeric: tabular-nums; &.dim { color: #475569; } }
+.st-big { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 200rpx; padding: 14rpx 0; background: var(--cb); border-radius: 6rpx; }
+.st-rate { font-size: 68rpx; line-height: 1.05; font-weight: 800; color: var(--c); font-variant-numeric: tabular-nums; }
 .st-pc { font-size: 28rpx; font-weight: 700; margin-left: 2rpx; }
 .st-big-l { font-size: 20rpx; color: #94a3b8; margin-top: 4rpx; }
 .st-side { flex: 1; min-width: 0; }
@@ -131,7 +143,7 @@ onLoad(async () => {
 .st-bar-m { background: #34d399; }
 
 .st-split { display: flex; gap: 14rpx; margin-top: 20rpx; }
-.st-sp { flex: 1; display: flex; align-items: baseline; gap: 10rpx; background: #f8fafc; border-radius: 6rpx; padding: 12rpx 16rpx; }
+.st-sp { flex: 1; display: flex; align-items: baseline; gap: 10rpx; background: #f8fafc; border: 1rpx solid #eef2f6; border-radius: 6rpx; padding: 12rpx 16rpx; }
 .st-sp-l { font-size: 20rpx; color: #64748b; }
 .st-sp-v { font-size: 28rpx; font-weight: 700; color: #0f172a; }
 .st-sp-n { margin-left: auto; font-size: 19rpx; color: #94a3b8; }
@@ -141,7 +153,7 @@ onLoad(async () => {
 .st-mk-v { color: #0f172a; font-weight: 700; }
 
 .st-foot { display: flex; align-items: center; gap: 14rpx; margin-top: 20rpx; padding-top: 16rpx; border-top: 1rpx solid #f1f5f9; }
-.st-warn { font-size: 20rpx; color: #b45309; &.ok { color: #94a3b8; } }
+.st-warn { font-size: 20rpx; color: #b45309; background: #fffbeb; padding: 2rpx 10rpx; border-radius: 6rpx; &.ok { color: #64748b; background: #f1f5f9; } }
 .st-wk { font-size: 20rpx; color: #94a3b8; }
-.st-go { margin-left: auto; font-size: 23rpx; color: #fff; background: #0d9488; padding: 8rpx 24rpx; border-radius: 6rpx; font-weight: 600; }
+.st-go { margin-left: auto; font-size: 22rpx; color: #0d9488; border: 1rpx solid #0d9488; padding: 6rpx 22rpx; border-radius: 6rpx; font-weight: 600; &:active { background: #f0fdfa; } }
 </style>
