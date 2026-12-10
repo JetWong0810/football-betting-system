@@ -111,3 +111,11 @@ def reprocess(article_id: int, user_id: int = Depends(require_auth)):
 @router.get("/stats")
 def stats(user_id: int = Depends(require_auth)):
     return {"items": q.account_stats(), "minSample": q.MIN_SAMPLE}
+
+
+@router.get("/report")
+def report(wxid: str, stake: float = 1000, water: float = 0.9, user_id: int = Depends(require_auth)):
+    from .report import account_report
+    if not (0 < stake <= 1_000_000) or not (0.3 <= water <= 1.5):
+        raise HTTPException(status_code=400, detail="参数无效")
+    return account_report(wxid, stake, water)

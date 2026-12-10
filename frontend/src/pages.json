@@ -101,6 +101,16 @@
       }
     },
     {
+      "path": "pages/articles/report",
+      "style": {
+        "navigationBarTitleText": "盘路盈亏明细",
+        "navigationBarBackgroundColor": "#0d9488",
+        "navigationBarTextStyle": "white",
+        "backgroundColorTop": "#e8f8f5",
+        "backgroundColorBottom": "#f0fdf9"
+      }
+    },
+    {
       "path": "pages/articles/detail",
       "style": {
         "navigationBarTitleText": "文章详情",

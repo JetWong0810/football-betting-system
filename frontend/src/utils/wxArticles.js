@@ -3,6 +3,7 @@ import { request } from '@/utils/http'
 export const listArticles = (params) => request({ url: '/api/wx/articles', data: params })
 export const getArticle = (id) => request({ url: `/api/wx/articles/${id}` })
 export const getStats = () => request({ url: '/api/wx/stats' })
+export const getReport = (wxid, stake = 1000, water = 0.9) => request({ url: '/api/wx/report', data: { wxid, stake, water } })
 export const getAccounts = () => request({ url: '/api/wx/accounts' })
 export const getMatchCounts = (ids) => request({ url: '/api/wx/match-counts', data: { ids: ids.join(',') } })
 export const getCandidates = (id) => request({ url: `/api/wx/articles/${id}/candidates` })

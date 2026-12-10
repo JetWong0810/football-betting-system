@@ -52,6 +52,11 @@
             <text v-for="m in a.byMarket" :key="m.market" class="st-mk-i">{{ MARKET[m.market] || m.market }} {{ m.rate === null ? '--' : m.rate + '%' }}({{ m.decided }})</text>
           </view>
 
+          <view class="st-rep" @tap="goReport(a)">
+            <text class="st-rep-t">盘路盈亏明细(逐场亚盘/大小球结果)</text>
+            <text class="st-rec-a">查看</text>
+          </view>
+
           <view class="st-claims">
             <text class="st-cl-l">事实核实</text>
             <text class="st-cl ok">已证实 {{ a.claims.confirmed }}</text>
@@ -94,6 +99,7 @@ const errText = ref('')
 const open = reactive({})
 
 const toggle = (k) => { open[k] = !open[k] }
+const goReport = (a) => uni.navigateTo({ url: `/pages/articles/report?wxid=${encodeURIComponent(a.wxid)}&name=${encodeURIComponent(a.name || '')}` })
 const goArticle = (id) => uni.navigateTo({ url: `/pages/articles/detail?id=${id}` })
 
 onLoad(async () => {
@@ -146,6 +152,7 @@ onLoad(async () => {
 .st-claims { display: flex; align-items: center; gap: 10rpx; margin-top: 16rpx; padding-top: 14rpx; border-top: 1rpx dashed #e2e8f0; flex-wrap: wrap; }
 .st-cl-l { font-size: 21rpx; color: #64748b; font-weight: 600; }
 .st-cl { font-size: 20rpx; padding: 2rpx 10rpx; border-radius: 6rpx; &.ok { color: #047857; background: #d1fae5; } &.bad { color: #b91c1c; background: #fee2e2; } &.pend { color: #b45309; background: #fef3c7; } }
+.st-rep { display: flex; justify-content: space-between; align-items: center; margin-top: 16rpx; padding: 14rpx 16rpx; background: #f0fdfa; border-radius: 6rpx; font-size: 22rpx; color: #0f766e; font-weight: 600; }
 .st-rec { margin-top: 16rpx; }
 .st-rec-h { display: flex; justify-content: space-between; font-size: 22rpx; color: #475569; font-weight: 600; }
 .st-rec-a { color: #0d9488; }
