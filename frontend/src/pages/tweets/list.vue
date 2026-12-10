@@ -1,7 +1,7 @@
 <template>
   <view class="tw-page">
     <view class="tw-top">
-      <text class="tw-title">帖子翻译</text>
+      <text class="tw-title">投注贴</text>
       <text class="tw-sub">近 30 天 · 每小时更新 · 已译成中文 · 所有时间均为北京时间</text>
       <scroll-view class="tw-acc" scroll-x>
         <view class="tw-acc-row">
@@ -35,9 +35,12 @@
             <text v-if="p.textZh" class="tw-zh" user-select>{{ p.textZh }}</text>
             <text v-else-if="!p.translated" class="tw-zh pending">翻译中,稍后刷新</text>
 
-            <view v-if="p.images.length" class="tw-imgs" :class="'n' + Math.min(p.images.length, 2)">
-              <image v-for="im in p.images" :key="im.idx" class="tw-pic" :src="imgUrl(p, im)" mode="widthFix" @tap="preview(p, im)" />
-            </view>
+            <scroll-view v-if="p.images.length" class="tw-imgs" scroll-x :show-scrollbar="false">
+              <view class="tw-imgs-row">
+                <image v-for="im in p.images" :key="im.idx" class="tw-pic" :src="imgUrl(p, im)" mode="heightFix" @tap="preview(p, im)" />
+              </view>
+            </scroll-view>
+            <text v-if="p.images.length > 1" class="tw-imgs-tip">共 {{ p.images.length }} 张图,左右滑动查看,点图看大图</text>
             <view v-for="im in p.images" :key="'c' + im.idx">
               <view v-if="im.slip" class="slip">
                 <view class="slip-head">
@@ -186,10 +189,10 @@ onLoad(() => { if (requireAuth()) load(true) })
 .tw-time { font-size: 20rpx; color: #94a3b8; margin-top: 2rpx; }
 .tw-link { font-size: 20rpx; color: #0d9488; flex-shrink: 0; }
 .tw-zh { display: block; font-size: 28rpx; color: #0f172a; line-height: 1.65; white-space: pre-wrap; word-break: break-word; &.pending { color: #b45309; font-size: 23rpx; } }
-.tw-imgs { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 14rpx; }
-.tw-imgs.n1 .tw-pic { width: 100%; }
-.tw-imgs.n2 .tw-pic { width: calc(50% - 5rpx); }
-.tw-pic { border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #f8fafc; }
+.tw-imgs { margin-top: 14rpx; white-space: nowrap; }
+.tw-imgs-row { display: inline-flex; gap: 10rpx; align-items: flex-start; }
+.tw-pic { height: 320rpx; flex-shrink: 0; border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #f8fafc; }
+.tw-imgs-tip { display: block; margin-top: 6rpx; font-size: 19rpx; color: #94a3b8; }
 .tw-cap { display: block; margin-top: 10rpx; padding: 10rpx 14rpx; font-size: 24rpx; line-height: 1.55; color: #134e4a; background: #f0fdfa; border-radius: 6rpx; word-break: break-word; }
 .slip { margin-top: 14rpx; border: 1rpx solid #99f6e4; border-radius: 6rpx; background: #fff; overflow: hidden; }
 .slip-head { display: flex; align-items: center; gap: 12rpx; padding: 12rpx 16rpx; background: #f0fdfa; border-bottom: 1rpx solid #ccfbf1; }

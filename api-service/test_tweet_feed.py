@@ -62,6 +62,17 @@ def test_parse_html_page():
     assert T.parse_html_date("Dec 8, 2026 · 12:05 AM UTC") == datetime(2026, 12, 8, 0, 5)
 
 
+def test_rule_is_bet():
+    assert T.rule_is_bet("26330期排列三玄学号码　今天是2026.12.10　上期回顾：3 1 1") is False
+    assert T.rule_is_bet("2026142期双色球玄学号码 本期预测：06 10 14") is False
+    assert T.rule_is_bet("2026330期快乐8号码预测") is False
+    assert T.rule_is_bet("今天的稳串，热刺主让一球。排列三号码也推荐一下") is None               # 带足球字样: 交给模型
+    assert T.rule_is_bet("昨天复盘，稳串全中，博串没打出来。") is None                                  # 普通复盘帖: 规则判不了, 交给模型
+    assert T.rule_is_bet("") is None
+    assert T.rule_not_bet("阿闯足球扫盘｜2026年12月10日 周四 本期逐场分析 周四001至010") and T.rule_not_bet("上期复盘｜12月9日 上期10场")
+    assert not T.rule_not_bet("兄弟们，稳串这里利物浦，我跟了。") and T.rule_is_bet("上期复盘｜12月5日 周六001 浦和红钻") is False
+
+
 def test_due_interval():
     from datetime import datetime, timedelta
     now = datetime(2026, 12, 10, 12, 0)

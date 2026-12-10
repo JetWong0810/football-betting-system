@@ -254,7 +254,7 @@ SYSTEM = """你是足球博彩内容的翻译。输入是一个推特帖子的�
 4. 非投注单图片 slip 填 null,zh 用一句话客观描述图片里的文字和内容(比分截图要写出球队和比分)。
 5. 常用词: Üst=大(球), Alt=小(球), Toplam Gol=总进球, Karşılıklı Gol=双方进球, Maç Sonucu=胜平负, Kart Puanı=牌分, Kupon=投注单, Kupon Tutarı=投注额, Toplam Oran=总赔率, Maks. Kazanç=最高可赢, Kazandı=已赢, Bugün=今天, Yurt dışı bilgi maçı=境外消息场, iddaa=土耳其体育博彩, tercih=选择。
 6. images 数组长度必须等于图片数量(没有图片就是空数组)。
-7. is_bet: 这个帖子(正文或图片)展示了一张足球投注单/下单截图,或者给出了明确的足球投注推荐(具体比赛加玩法选项,例如"周四001 主胜""皇家贝蒂斯让球胜"的推荐、串关推荐图、推荐表)时为 true。闲聊、感叹、晒战绩总结但没有具体单子或推荐、拉人进群/Telegram 引流、广告、互动抽奖、非足球的彩票号码(如 3D/排列三/双色球/快乐8 号码)一律为 false。拿不准时为 false。"""
+7. is_bet: 只有帖子(正文或图片)展示了一张足球投注单/出票截图,或者给出了明确的"下单"(选定了具体几场比赛加玩法选项,并有金额/倍数/赔率,例如稳串、博串、单关推荐图"002让胜+009让胜 金额1000")时为 true。下面这些一律为 false:对一整期所有场次逐场预测的"扫盘/模型预测表/逐场分析"(哪怕图上有推荐方向),复盘/战报/晒战绩总结,闲聊感叹,拉人进群/Telegram 引流,广告,互动抽奖,非足球的彩票号码(3D/排列三/双色球/快乐8)。拿不准时为 false。"""
 
 
 _DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
@@ -264,6 +264,29 @@ SLIP_TZ = {"futbolapexx": 3}
 
 def slip_tz(account: str) -> int:
     return SLIP_TZ.get(account, 8)
+
+
+_LOTTERY_RE = re.compile(r"玄学号码|(排列三|排列五|3D|快乐8|双色球|大乐透|福彩3D|七星彩|七乐彩)\S{0,6}(预测|号码)")
+_FOOTBALL_RE = re.compile(r"足球|竞彩|让球|让胜|让负|胜平负|串|扫盘|比分|欧冠|英超|西甲|意甲|德甲|法甲|欧联")
+
+
+_SCAN_RE = re.compile(r"足球扫盘|本期逐场分析|每场100万次模拟|上期复盘[｜|]")
+
+
+def rule_not_bet(text: str) -> bool:
+    """明确不是下单的内容: 阿闯的"扫盘"(整期逐场预测表)和"上期复盘"。用来覆盖模型的判断(模型可能把图上的推荐方向当成下单)。"""
+    return bool(_SCAN_RE.search(text or ""))
+
+
+def rule_is_bet(text: str) -> Optional[bool]:
+    """纯文字帖的规则判断: 明确是非足球彩票号码(3D/排列三/快乐8/双色球/大乐透...)的 -> False, 不用调模型;
+    其余(复盘、引用推荐、闲聊等拿不准的) -> None, 交给模型。带足球/竞彩字样的绝不按规则排除。"""
+    t = text or ""
+    if rule_not_bet(t):
+        return False
+    if _LOTTERY_RE.search(t) and not _FOOTBALL_RE.search(t):
+        return False
+    return None
 
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -394,40 +417,55 @@ def _store(account: str, rows: List[Dict[str, Any]]) -> int:
     return new
 
 
-def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
-    """翻译还没译的帖子(新→旧)。图片地址存在库里, 这里才下载。"""
-    ensure_tables()
-    res = {"translated": 0, "failed": 0}
+def _save_translation(r: Dict[str, Any], imgs: List[Dict[str, Any]], tr: Dict[str, Any]) -> None:
     with get_db() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT post_id, account, text_orig, image_urls FROM tweet_posts WHERE translated_at IS NULL AND translate_tries<3 ORDER BY posted_at DESC LIMIT %s", (limit,))
+        for i, d in enumerate(imgs):
+            cur.execute("INSERT INTO tweet_images (post_id, idx, mime, data) VALUES (%s,%s,%s,%s) ON DUPLICATE KEY UPDATE mime=VALUES(mime), data=VALUES(data)",
+                        (r["post_id"], i, d["mime"], d["data"]))
+        cur.execute("UPDATE tweet_posts SET text_zh=%s, image_zh=%s, image_n=%s, is_bet=%s, translated_at=UTC_TIMESTAMP() WHERE post_id=%s",
+                    (tr["text_zh"], json.dumps(tr["images"], ensure_ascii=False), len(imgs), 1 if tr.get("is_bet") else 0, r["post_id"]))
+
+
+def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
+    """处理还没翻译/判断的帖子(新→旧)。规则能判断的(中文彩票号码帖)不调模型, 也不占 limit; 其余每次最多调用 limit 次模型。图片地址存在库里, 这里才下载。"""
+    ensure_tables()
+    res = {"translated": 0, "failed": 0, "by_rule": 0}
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT post_id, account, text_orig, image_urls FROM tweet_posts WHERE translated_at IS NULL AND translate_tries<3 ORDER BY posted_at DESC LIMIT 200")
         todo = list(cur.fetchall() or [])
+    calls = 0
     for r in todo:
-        urls = json.loads(r["image_urls"]) if r.get("image_urls") else []
-        imgs = [d for d in (download_image(u) for u in urls) if d]
         text = r["text_orig"] or ""
+        urls = json.loads(r["image_urls"]) if r.get("image_urls") else []
+        if not urls and is_chinese(text) and rule_is_bet(text) is False:     # 规则判否: 正文原样, 不用模型
+            _save_translation(r, [], {"text_zh": text, "is_bet": False, "images": []})
+            res["by_rule"] += 1
+            continue
+        if calls >= limit:
+            continue
+        calls += 1
+        imgs = [d for d in (download_image(u) for u in urls) if d]
         try:
             if not imgs and not text:
                 tr = {"text_zh": "", "is_bet": False, "images": []}
             else:
                 tr = translate(text, imgs, slip_tz(r["account"]))
-                if tr and not imgs and is_chinese(text):             # 中文纯文字帖: 正文原样, 只用模型的投注判断
+                if tr and not imgs and is_chinese(text):                 # 中文纯文字帖: 正文原样, 只用模型的投注判断
                     tr["text_zh"] = text
+                if tr and rule_not_bet(text):                            # 扫盘/复盘: 规则优先于模型
+                    tr["is_bet"] = False
         except Exception as e:  # noqa: BLE001
             logger.warning("推特翻译失败 %s: %s", r["post_id"], e)
             tr = None
-        with get_db() as conn:
-            cur = conn.cursor()
-            if tr is None:
-                cur.execute("UPDATE tweet_posts SET translate_tries=translate_tries+1 WHERE post_id=%s", (r["post_id"],))
-                res["failed"] += 1
-                continue
-            for i, d in enumerate(imgs):
-                cur.execute("INSERT INTO tweet_images (post_id, idx, mime, data) VALUES (%s,%s,%s,%s) ON DUPLICATE KEY UPDATE mime=VALUES(mime), data=VALUES(data)",
-                            (r["post_id"], i, d["mime"], d["data"]))
-            cur.execute("UPDATE tweet_posts SET text_zh=%s, image_zh=%s, image_n=%s, is_bet=%s, translated_at=UTC_TIMESTAMP() WHERE post_id=%s",
-                        (tr["text_zh"], json.dumps(tr["images"], ensure_ascii=False), len(imgs), 1 if tr.get("is_bet") else 0, r["post_id"]))
-            res["translated"] += 1
+        if tr is None:
+            with get_db() as conn:
+                conn.cursor().execute("UPDATE tweet_posts SET translate_tries=translate_tries+1 WHERE post_id=%s", (r["post_id"],))
+            res["failed"] += 1
+            continue
+        _save_translation(r, imgs, tr)
+        res["translated"] += 1
     return res
 
 
@@ -492,8 +530,8 @@ def tick() -> None:
     if run_due and any_ok:
         _state["last_run"] = now                                  # 失败(代理/镜像不可用)不记, 下一个 tick 重试
     r = translate_pending()
-    if r["translated"] or r["failed"]:
-        logger.info("推特翻译: 成功 %s, 失败 %s", r["translated"], r["failed"])
+    if r["translated"] or r["failed"] or r["by_rule"]:
+        logger.info("推特处理: 模型 %s 条, 规则 %s 条, 失败 %s 条", r["translated"], r["by_rule"], r["failed"])
 
 
 def _loop() -> None:

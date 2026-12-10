@@ -71,8 +71,8 @@
           <text class="action-desc">非竞彩 AI 分析</text>
         </view>
         <view class="action-card" @tap="goTweets">
-          <text class="action-label">帖子翻译</text>
-          <text class="action-desc">推特中文信息流</text>
+          <text class="action-label">投注贴</text>
+          <text class="action-desc">推特投注信息流</text>
         </view>
         <view class="action-card" @tap="goRecord">
           <text class="action-label">快速记录</text>
