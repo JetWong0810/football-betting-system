@@ -234,14 +234,88 @@ def download_image(url: str) -> Optional[Dict[str, Any]]:
 
 # ---------------------------------------------------------------- 翻译
 SYSTEM = """你是土耳其语/英语足球博彩内容的翻译。输入是一个推特帖子的正文(可能为空)和若干张图片(多为投注单截图)。
-输出严格的 JSON(不要其他文字): {"text_zh": "正文的中文翻译", "images": ["第1张图片的中文说明", ...]}。
+输出严格的 JSON(不要其他文字):
+{"text_zh": "正文的中文翻译", "images": [{"zh": "一句话中文说明", "slip": 投注单对象或 null}, ...]}
 规则:
 1. 忠实翻译,不润色、不评价、不补充没有的信息;保留 @用户名、数字、赔率、金额原样;网址写成"[链接]"。
-2. 球队和比赛用中文通用译名(如 Beşiktaş=贝西克塔斯, Fenerbahçe=费内巴切, Galatasaray=加拉塔萨雷, Atl Madrid=马德里竞技, PSV=PSV埃因霍温),不确定的保留原文并在括号里写原名。
-3. 投注单图片按这个格式写一行: "投注单:<比赛时间> <主队> - <客队>(<开球时间>),玩法:<玩法> <选项>,赔率 <赔率>,投注额 <金额>,最高可赢 <金额>"。图片里没有的项省略,看不清的写"图片看不清",不要猜。
-4. 非投注单图片(比分、截图、表情包等)用一句话客观描述图片里的文字和内容。
-5. 常用词: Üst=大(球), Alt=小(球), Toplam Gol=总进球, Karşılıklı Gol=双方进球, Maç Sonucu=胜平负, Kupon=投注单, Kupon Tutarı=投注额, Toplam Oran=总赔率, Maks. Kazanç=最高可赢, Bugün=今天, Yurt dışı bilgi maçı=境外消息场, iddaa=土耳其体育博彩, tercih=选择, kazanç=盈利。
+2. 球队和比赛用中文通用译名(如 Beşiktaş=贝西克塔斯, Fenerbahçe=费内巴切, Galatasaray=加拉塔萨雷, Atl Madrid=马德里竞技, PSV=PSV埃因霍温, AEK=AEK雅典),不确定的保留原文。
+3. 图片是投注单(有"Kupon/Toplam Oran/Kupon Tutarı/Maks. Kazanç"之类)时, slip 填:
+   {"placed_at": "YYYY-MM-DD HH:MM"(票头上的日期时间,dd/mm/yyyy 要转成 yyyy-mm-dd,土耳其当地时间),
+    "status": "待开赛" 或 "已赢" 或 "未中" 或 "未知"(票头绿色/Kazandı=已赢,红色/Kaybetti=未中,灰色且写 Maks. Kazanç=待开赛),
+    "total_odds": 数字, "stake": "300,000 TL"(投注额), "payout": "636,000 TL"(状态已赢时是实际赢得,否则是最高可赢),
+    "legs": [{"home": 主队, "away": 客队, "kickoff": "YYYY-MM-DD HH:MM"(土耳其当地时间;"Bugün/今天"=placed_at 当天,"Yarın"=次日;只有日期没有年份的用 placed_at 的年份;看不清就 null),
+              "market": "总进球"/"牌分(5,5)"/"胜平负"等玩法, "pick": "大 3.5"/"小 2.5"/"主胜"等选项, "odds": 数字,
+              "score": 已出的比分如 "3-3" 否则 null, "result": "赢" 或 "输" 或 "待定"}]}
+   没有的字段写 null,看不清的写 null,不要猜。zh 字段写一句话概括这张投注单。
+4. 非投注单图片 slip 填 null,zh 用一句话客观描述图片里的文字和内容(比分截图要写出球队和比分)。
+5. 常用词: Üst=大(球), Alt=小(球), Toplam Gol=总进球, Karşılıklı Gol=双方进球, Maç Sonucu=胜平负, Kart Puanı=牌分, Kupon=投注单, Kupon Tutarı=投注额, Toplam Oran=总赔率, Maks. Kazanç=最高可赢, Kazandı=已赢, Bugün=今天, Yurt dışı bilgi maçı=境外消息场, iddaa=土耳其体育博彩, tercih=选择。
 6. images 数组长度必须等于图片数量(没有图片就是空数组)。"""
+
+
+_DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+TR_TO_BJ = timedelta(hours=5)                      # 土耳其全年 UTC+3, 北京 UTC+8
+
+
+def to_bj(s: Any) -> Optional[str]:
+    """土耳其当地时间字符串 -> 北京时间 'MM-DD HH:MM'; 格式不对返回 None。"""
+    if not isinstance(s, str) or not _DT_RE.match(s.strip()):
+        return None
+    try:
+        return (datetime.strptime(s.strip(), "%Y-%m-%d %H:%M") + TR_TO_BJ).strftime("%m-%d %H:%M")
+    except ValueError:
+        return None
+
+
+def _num(x: Any) -> Optional[float]:
+    """赔率(土耳其写法用逗号当小数点: 2,12 -> 2.12)。金额不走这里, 原样当字符串保留。"""
+    try:
+        return float(str(x).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+
+
+def fmt_money(x: Any) -> Optional[str]:
+    """'564.000,00 TL' / '300,000 TL' / '300.000 TL' -> '564,000 TL'(千分位用逗号, 零小数去掉)。看不懂的原样返回。"""
+    if not x:
+        return None
+    m = re.match(r"\s*([\d.,]+)\s*(.*)$", str(x))
+    if not m:
+        return str(x).strip()
+    n, unit = m.group(1).strip(".,"), m.group(2).strip()
+    if "." in n and "," in n:
+        dec = n[max(n.rfind("."), n.rfind(",")) + 1:]
+        whole = re.sub(r"[.,]", "", n[:max(n.rfind("."), n.rfind(","))])
+    elif re.fullmatch(r"\d{1,3}([.,]\d{3})+", n):
+        whole, dec = re.sub(r"[.,]", "", n), ""
+    elif re.fullmatch(r"\d+[.,]\d{1,2}", n):
+        whole, dec = n[:-3].replace(",", "").replace(".", "") if n[-3] in ".," else n[:-2], n[-2:] if n[-3] in ".," else n[-1]
+    else:
+        whole, dec = re.sub(r"[.,]", "", n), ""
+    try:
+        v = int(whole) + (int(dec) / 10 ** len(dec) if dec else 0)
+    except ValueError:
+        return str(x).strip()
+    txt = f"{int(v):,}" if v == int(v) else f"{v:,.2f}"
+    return f"{txt} {unit}".strip()
+
+
+def clean_slip(sl: Any) -> Optional[Dict[str, Any]]:
+    """模型给的投注单对象 -> 页面用的结构(时间换成北京时间)。没有任何场次就不当投注单。"""
+    if not isinstance(sl, dict):
+        return None
+    legs = []
+    for lg in sl.get("legs") or []:
+        if not isinstance(lg, dict) or not (lg.get("home") or lg.get("away")):
+            continue
+        legs.append({"home": str(lg.get("home") or "").strip(), "away": str(lg.get("away") or "").strip(), "kickoffBj": to_bj(lg.get("kickoff")),
+                     "market": str(lg.get("market") or "").strip(), "pick": str(lg.get("pick") or "").strip(), "odds": _num(lg.get("odds")),
+                     "score": (str(lg["score"]).strip() if lg.get("score") else None),
+                     "result": lg.get("result") if lg.get("result") in ("赢", "输", "待定") else None})
+    if not legs:
+        return None
+    st = sl.get("status") if sl.get("status") in ("待开赛", "已赢", "未中", "未知") else "未知"
+    return {"status": st, "placedBj": to_bj(sl.get("placed_at")), "totalOdds": _num(sl.get("total_odds")),
+            "stake": fmt_money(sl.get("stake")), "payout": fmt_money(sl.get("payout")), "legs": legs}
 
 
 def _complete(content: List[Dict[str, Any]]) -> str:
@@ -263,9 +337,13 @@ def parse_translation(raw: str, n_images: int) -> Optional[Dict[str, Any]]:
         d = json.loads(m.group(0))
     except json.JSONDecodeError:
         return None
-    imgs = d.get("images")
-    imgs = [str(x) for x in imgs] if isinstance(imgs, list) else []
-    imgs = (imgs + ["图片内容未识别"] * n_images)[:n_images]
+    imgs = []
+    for x in (d.get("images") if isinstance(d.get("images"), list) else []):
+        if isinstance(x, dict):
+            imgs.append({"zh": str(x.get("zh") or "").strip(), "slip": clean_slip(x.get("slip"))})
+        else:
+            imgs.append({"zh": str(x), "slip": None})
+    imgs = (imgs + [{"zh": "图片内容未识别", "slip": None}] * n_images)[:n_images]
     return {"text_zh": str(d.get("text_zh") or "").strip(), "images": imgs}
 
 
@@ -414,6 +492,15 @@ def start() -> None:
 
 
 # ---------------------------------------------------------------- 读取(接口用)
+def _img_item(x: Any) -> Dict[str, Any]:
+    if isinstance(x, dict):
+        sl = x.get("slip")
+        if isinstance(sl, dict):                          # 早期存的金额是原始写法, 展示时统一格式
+            sl = {**sl, "stake": fmt_money(sl.get("stake")), "payout": fmt_money(sl.get("payout"))}
+        return {"zh": x.get("zh") or "", "slip": sl}
+    return {"zh": x or "", "slip": None}                  # 早期只存了一句话
+
+
 def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None) -> List[Dict[str, Any]]:
     ensure_tables()
     sql = "SELECT post_id, account, posted_at, text_orig, text_zh, image_zh, image_n, translated_at FROM tweet_posts WHERE 1=1"
@@ -438,7 +525,7 @@ def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[
             imgs = []
         out.append({"postId": r["post_id"], "account": r["account"], "postedAt": (r["posted_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M"),
                     "ts": int(r["posted_at"].replace(tzinfo=timezone.utc).timestamp()), "textOrig": r["text_orig"], "textZh": r["text_zh"],
-                    "images": [{"idx": i, "zh": imgs[i] if i < len(imgs) else ""} for i in range(int(r["image_n"] or 0))],
+                    "images": [{"idx": i, **_img_item(imgs[i] if i < len(imgs) else None)} for i in range(int(r["image_n"] or 0))],
                     "translated": bool(r["translated_at"]), "url": f"https://x.com/{r['account']}/status/{r['post_id']}"})
     return out
 

@@ -2,7 +2,7 @@
   <view class="tw-page">
     <view class="tw-top">
       <text class="tw-title">帖子翻译</text>
-      <text class="tw-sub">近 30 天 · 每天北京时间 8 点更新 · 已译成中文</text>
+      <text class="tw-sub">近 30 天 · 每天北京时间 8 点更新 · 已译成中文 · 所有时间均为北京时间</text>
       <scroll-view v-if="accounts.length > 1" class="tw-acc" scroll-x>
         <view class="tw-acc-row">
           <text class="tw-chip" :class="{ on: !account }" @tap="pick('')">全部</text>
@@ -36,7 +36,37 @@
               <image v-for="im in p.images" :key="im.idx" class="tw-pic" :src="imgUrl(p, im)" mode="widthFix" @tap="preview(p, im)" />
             </view>
             <view v-for="im in p.images" :key="'c' + im.idx">
-              <text v-if="im.zh" class="tw-cap" user-select>{{ im.zh }}</text>
+              <view v-if="im.slip" class="slip">
+                <view class="slip-head">
+                  <text class="slip-st" :class="stClass(im.slip.status)">{{ im.slip.status }}</text>
+                  <text class="slip-t">投注单</text>
+                  <text v-if="im.slip.placedBj" class="slip-time">出票 {{ im.slip.placedBj }}(北京时间)</text>
+                </view>
+                <view v-for="(lg, i) in im.slip.legs" :key="i" class="slip-leg">
+                  <view class="slip-teams">
+                    <text class="slip-team">{{ lg.home }}</text>
+                    <text class="slip-vs">vs</text>
+                    <text class="slip-team r">{{ lg.away }}</text>
+                  </view>
+                  <view class="slip-line">
+                    <text v-if="lg.kickoffBj" class="slip-ko">开球 {{ lg.kickoffBj }}</text>
+                    <text v-if="lg.score" class="slip-score">比分 {{ lg.score }}</text>
+                    <text v-if="lg.result && lg.result !== '待定'" class="slip-res" :class="lg.result === '赢' ? 'win' : 'lose'">{{ lg.result }}</text>
+                  </view>
+                  <view class="slip-pick">
+                    <text class="slip-mk">{{ lg.market || '玩法未识别' }}</text>
+                    <text class="slip-pk">{{ lg.pick }}</text>
+                    <text v-if="lg.odds" class="slip-od">@ {{ lg.odds }}</text>
+                  </view>
+                </view>
+                <view class="slip-foot">
+                  <view class="slip-cell"><text class="slip-k">投注额</text><text class="slip-v">{{ im.slip.stake || '-' }}</text></view>
+                  <view class="slip-cell"><text class="slip-k">总赔率</text><text class="slip-v">{{ im.slip.totalOdds || '-' }}</text></view>
+                  <view class="slip-cell"><text class="slip-k">{{ im.slip.status === '已赢' ? '已赢' : '最高可赢' }}</text><text class="slip-v">{{ im.slip.payout || '-' }}</text></view>
+                </view>
+                <text class="slip-note">金额为土耳其里拉(TL);图片里的时间是土耳其当地时间,已换算成北京时间</text>
+              </view>
+              <text v-else-if="im.zh" class="tw-cap" user-select>{{ im.zh }}</text>
             </view>
 
             <view v-if="p.textOrig" class="tw-orig-bar" @tap="toggle(p.postId)">
@@ -83,6 +113,7 @@ const groups = computed(() => {
   })
 })
 
+const stClass = (st) => (st === '已赢' ? 'win' : st === '未中' ? 'lose' : st === '待开赛' ? 'wait' : 'unk')
 const initial = (a) => String(a || '?').slice(0, 1).toUpperCase()
 function ago(ts) {
   const s = Math.floor(Date.now() / 1000) - ts
@@ -152,6 +183,28 @@ onLoad(() => { if (requireAuth()) load(true) })
 .tw-imgs.n2 .tw-pic { width: calc(50% - 5rpx); }
 .tw-pic { border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #f8fafc; }
 .tw-cap { display: block; margin-top: 10rpx; padding: 10rpx 14rpx; font-size: 24rpx; line-height: 1.55; color: #134e4a; background: #f0fdfa; border-radius: 6rpx; word-break: break-word; }
+.slip { margin-top: 14rpx; border: 1rpx solid #99f6e4; border-radius: 6rpx; background: #fff; overflow: hidden; }
+.slip-head { display: flex; align-items: center; gap: 12rpx; padding: 12rpx 16rpx; background: #f0fdfa; border-bottom: 1rpx solid #ccfbf1; }
+.slip-t { font-size: 24rpx; font-weight: 700; color: #134e4a; }
+.slip-time { margin-left: auto; font-size: 20rpx; color: #64748b; }
+.slip-st { font-size: 21rpx; font-weight: 700; padding: 2rpx 12rpx; border-radius: 6rpx; color: #fff; &.win { background: #16a34a; } &.lose { background: #dc2626; } &.wait { background: #64748b; } &.unk { background: #94a3b8; } }
+.slip-leg { padding: 14rpx 16rpx; border-bottom: 1rpx solid #f1f5f9; }
+.slip-teams { display: flex; align-items: center; }
+.slip-team { flex: 1; font-size: 28rpx; font-weight: 700; color: #0f172a; &.r { text-align: right; } }
+.slip-vs { font-size: 21rpx; color: #94a3b8; margin: 0 14rpx; }
+.slip-line { display: flex; align-items: center; justify-content: center; gap: 14rpx; margin-top: 6rpx; }
+.slip-ko { font-size: 21rpx; color: #64748b; }
+.slip-score { font-size: 22rpx; font-weight: 700; color: #b45309; }
+.slip-res { font-size: 20rpx; font-weight: 700; padding: 0 10rpx; border-radius: 6rpx; &.win { color: #16a34a; background: #dcfce7; } &.lose { color: #dc2626; background: #fee2e2; } }
+.slip-pick { display: flex; align-items: baseline; justify-content: center; gap: 12rpx; margin-top: 10rpx; padding: 10rpx 0; background: #f8fafc; border-radius: 6rpx; }
+.slip-mk { font-size: 23rpx; color: #475569; }
+.slip-pk { font-size: 28rpx; font-weight: 700; color: #0f766e; }
+.slip-od { font-size: 25rpx; font-weight: 700; color: #dc2626; }
+.slip-foot { display: flex; padding: 12rpx 8rpx; }
+.slip-cell { flex: 1; display: flex; flex-direction: column; align-items: center; }
+.slip-k { font-size: 20rpx; color: #94a3b8; }
+.slip-v { font-size: 25rpx; font-weight: 700; color: #0f172a; margin-top: 2rpx; }
+.slip-note { display: block; padding: 0 16rpx 12rpx; font-size: 19rpx; color: #94a3b8; text-align: center; }
 .tw-orig-bar { margin-top: 12rpx; }
 .tw-orig-t { font-size: 21rpx; color: #64748b; }
 .tw-orig { display: block; margin-top: 8rpx; padding: 10rpx 14rpx; font-size: 22rpx; color: #64748b; line-height: 1.5; background: #f8fafc; border-radius: 6rpx; white-space: pre-wrap; word-break: break-word; }
