@@ -33,6 +33,14 @@ def test_parse_translation():
     assert T.parse_translation("没有json", 0) is None
     assert [T.fmt_money(x) for x in ("564.000,00 TL", "300,000 TL", "300.000 TL", "1.250,50 TL", "99,5 TL", "300000 TL", None)] == \
         ["564,000 TL", "300,000 TL", "300,000 TL", "1,250.50 TL", "99.50 TL", "300,000 TL", None]
+    # 北京时间的票面不能再加时差; 备注按时区和币种生成
+    t = T.parse_translation('{"text_zh":"x","images":[{"zh":"s","slip":{"placed_at":"2026-12-08 13:56","stake":"200 元","legs":[{"home":"甲","away":"乙","kickoff":"2026-12-08 23:00"}]}}]}', 1, 8)
+    sl = t["images"][0]["slip"]
+    assert sl["placedBj"] == "12-08 13:56" and sl["legs"][0]["kickoffBj"] == "12-08 23:00" and sl["note"] is None and sl["stake"] == "200 元"
+    assert T.is_chinese("阿闯足球扫盘 周四001 马赛 VS 维戈") and not T.is_chinese("Merhaba dünya https://t.co/x") and not T.is_chinese("")
+    assert T.parse_translation('{"text_zh":"x","is_bet":false,"images":[]}', 0)["is_bet"] is False
+    assert T.parse_translation('{"text_zh":"x","images":[{"zh":"s","slip":{"legs":[{"home":"a","away":"b"}]}}]}', 1)["is_bet"] is True     # 模型没给判断时, 有投注单就算
+    assert T.slip_tz("futbolapexx") == 3 and T.slip_tz("achuangfctc") == 8
     assert T.to_bj("2026-12-31 22:30") == "01-01 03:30" and T.to_bj("昨天") is None
 
 

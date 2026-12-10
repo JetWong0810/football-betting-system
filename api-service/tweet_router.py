@@ -12,11 +12,14 @@ router = APIRouter(prefix="/api/tweets", tags=["tweets"])
 
 
 @router.get("")
-def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None, user_id: int = Depends(require_auth)):
+def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None, all: int = 0, user_id: int = Depends(require_auth)):
     import tweet_feed
     if before and not before.isdigit():
         raise HTTPException(status_code=400, detail="before 无效")
-    return {"accounts": tweet_feed.accounts(), "items": tweet_feed.list_posts(account, limit, before)}
+    accts = tweet_feed.accounts()
+    if not account or account not in accts:
+        account = accts[0] if accts else None             # 不把所有账号混在一条流里: 没指定就取第一个账号
+    return {"accounts": accts, "account": account, "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if account else []}
 
 
 @router.get("/image/{post_id}/{idx}")

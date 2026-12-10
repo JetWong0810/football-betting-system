@@ -3,19 +3,22 @@
     <view class="tw-top">
       <text class="tw-title">帖子翻译</text>
       <text class="tw-sub">近 30 天 · 每天北京时间 8 点更新 · 已译成中文 · 所有时间均为北京时间</text>
-      <scroll-view v-if="accounts.length > 1" class="tw-acc" scroll-x>
+      <scroll-view class="tw-acc" scroll-x>
         <view class="tw-acc-row">
-          <text class="tw-chip" :class="{ on: !account }" @tap="pick('')">全部</text>
-          <text v-for="a in accounts" :key="a" class="tw-chip" :class="{ on: account === a }" @tap="pick(a)">@{{ a }}</text>
+          <text v-for="a in accounts" :key="a" class="tw-chip acc" :class="{ on: account === a }" @tap="pick(a)">@{{ a }}</text>
         </view>
       </scroll-view>
+      <view class="tw-mode">
+        <text class="tw-chip" :class="{ on: !showAll }" @tap="setMode(false)">只看投注/下单</text>
+        <text class="tw-chip" :class="{ on: showAll }" @tap="setMode(true)">全部帖子</text>
+      </view>
     </view>
 
     <scroll-view class="tw-list" scroll-y refresher-enabled :refresher-triggered="refreshing" @refresherrefresh="onRefresh" @scrolltolower="more">
       <view class="tw-inner">
         <view v-if="loading && !items.length" class="tw-state">加载中…</view>
         <view v-else-if="errText" class="tw-state">{{ errText }}</view>
-        <view v-else-if="!items.length" class="tw-state">还没有帖子。抓取在服务启动或每天 8 点进行,首次需要几分钟</view>
+        <view v-else-if="!items.length" class="tw-state">没有符合条件的帖子。抓取每天北京时间 8 点进行,新账号首次补抓需要十几分钟;也可以切到「全部帖子」看看</view>
 
         <view v-for="g in groups" :key="g.day">
           <view class="tw-day"><text class="tw-day-t">{{ g.label }}</text><view class="tw-day-line"></view></view>
@@ -64,13 +67,13 @@
                   <view class="slip-cell"><text class="slip-k">总赔率</text><text class="slip-v">{{ im.slip.totalOdds || '-' }}</text></view>
                   <view class="slip-cell"><text class="slip-k">{{ im.slip.status === '已赢' ? '已赢' : '最高可赢' }}</text><text class="slip-v">{{ im.slip.payout || '-' }}</text></view>
                 </view>
-                <text class="slip-note">金额为土耳其里拉(TL);图片里的时间是土耳其当地时间,已换算成北京时间</text>
+                <text v-if="im.slip.note" class="slip-note">{{ im.slip.note }}</text>
               </view>
               <text v-else-if="im.zh" class="tw-cap" user-select>{{ im.zh }}</text>
             </view>
 
-            <view v-if="p.textOrig" class="tw-orig-bar" @tap="toggle(p.postId)">
-              <text class="tw-orig-t">{{ open[p.postId] ? '收起原文' : '看原文(土耳其语)' }}</text>
+            <view v-if="p.textOrig && p.textOrig !== p.textZh" class="tw-orig-bar" @tap="toggle(p.postId)">
+              <text class="tw-orig-t">{{ open[p.postId] ? '收起原文' : '看原文' }}</text>
             </view>
             <text v-if="open[p.postId]" class="tw-orig" user-select>{{ p.textOrig }}</text>
           </view>
@@ -97,6 +100,7 @@ const refreshing = ref(false)
 const done = ref(false)
 const errText = ref('')
 const open = ref({})
+const showAll = ref(false)
 
 const WEEK = ['日', '一', '二', '三', '四', '五', '六']
 const groups = computed(() => {
@@ -133,8 +137,9 @@ async function load(reset) {
   errText.value = ''
   try {
     const before = !reset && items.value.length ? items.value[items.value.length - 1].postId : ''
-    const r = await request({ url: '/api/tweets', data: { account: account.value, limit: 20, before }, timeout: 30000 })
+    const r = await request({ url: '/api/tweets', data: { account: account.value, limit: 20, before, all: showAll.value ? 1 : 0 }, timeout: 30000 })
     accounts.value = r.accounts || []
+    if (!account.value) account.value = r.account || ''
     const got = r.items || []
     items.value = reset ? got : [...items.value, ...got]
     done.value = got.length < 20
@@ -144,6 +149,7 @@ async function load(reset) {
     loading.value = false
   }
 }
+function setMode(v) { if (showAll.value === v) return; showAll.value = v; done.value = false; load(true) }
 function pick(a) { account.value = a; done.value = false; load(true) }
 function more() { load(false) }
 async function onRefresh() {
@@ -161,8 +167,10 @@ onLoad(() => { if (requireAuth()) load(true) })
 .tw-top { flex-shrink: 0; background: #fff; border-bottom: 1rpx solid #e2e8f0; padding: 16rpx 24rpx 14rpx; }
 .tw-title { display: block; font-size: 32rpx; font-weight: 700; color: #0f172a; }
 .tw-sub { display: block; font-size: 21rpx; color: #64748b; margin-top: 4rpx; }
+.tw-mode { display: flex; gap: 10rpx; margin-top: 10rpx; }
 .tw-acc { white-space: nowrap; margin-top: 10rpx; }
 .tw-acc-row { display: inline-flex; gap: 10rpx; }
+.tw-chip.acc { font-size: 24rpx; font-weight: 600; padding: 8rpx 22rpx; }
 .tw-chip { font-size: 22rpx; color: #475569; padding: 6rpx 18rpx; border-radius: 6rpx; background: #f1f5f9; border: 1rpx solid transparent; &.on { color: #0f766e; background: #f0fdfa; border-color: #5eead4; font-weight: 600; } }
 .tw-list { flex: 1; min-height: 0; }
 .tw-inner { padding: 8rpx 24rpx 60rpx; }

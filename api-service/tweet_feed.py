@@ -79,6 +79,10 @@ def ensure_tables() -> None:
         cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name='image_urls'")
         if not (cur.fetchone() or {}).get("n"):                  # 早期建的表没有这一列(自有表, 补一列)
             cur.execute("ALTER TABLE tweet_posts ADD COLUMN image_urls TEXT NULL COMMENT 'JSON 数组: 图片原始地址, 翻译时再下载'")
+        cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name='is_bet'")
+        if not (cur.fetchone() or {}).get("n"):                  # 是否投注/下单帖: 已翻译的按"图片里识别出投注单"回填, 没翻译的等模型判断
+            cur.execute("ALTER TABLE tweet_posts ADD COLUMN is_bet TINYINT NULL COMMENT '1=投注/下单帖(有投注单或明确的推荐),0=其他,NULL=还没判断'")
+            cur.execute("UPDATE tweet_posts SET is_bet=IF(image_zh LIKE %s, 1, 0) WHERE translated_at IS NOT NULL", ('%"legs": [{%',))
     _ready = True
 
 
@@ -233,35 +237,50 @@ def download_image(url: str) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------- 翻译
-SYSTEM = """你是土耳其语/英语足球博彩内容的翻译。输入是一个推特帖子的正文(可能为空)和若干张图片(多为投注单截图)。
+SYSTEM = """你是足球博彩内容的翻译。输入是一个推特帖子的正文(土耳其语/英语/中文,可能为空)和若干张图片(多为投注单截图)。正文本来就是中文时,text_zh 原样输出。
 输出严格的 JSON(不要其他文字):
-{"text_zh": "正文的中文翻译", "images": [{"zh": "一句话中文说明", "slip": 投注单对象或 null}, ...]}
+{"text_zh": "正文的中文翻译", "is_bet": true 或 false, "images": [{"zh": "一句话中文说明", "slip": 投注单对象或 null}, ...]}
 规则:
 1. 忠实翻译,不润色、不评价、不补充没有的信息;保留 @用户名、数字、赔率、金额原样;网址写成"[链接]"。
 2. 球队和比赛用中文通用译名(如 Beşiktaş=贝西克塔斯, Fenerbahçe=费内巴切, Galatasaray=加拉塔萨雷, Atl Madrid=马德里竞技, PSV=PSV埃因霍温, AEK=AEK雅典),不确定的保留原文。
 3. 图片是投注单(有"Kupon/Toplam Oran/Kupon Tutarı/Maks. Kazanç"之类)时, slip 填:
-   {"placed_at": "YYYY-MM-DD HH:MM"(票头上的日期时间,dd/mm/yyyy 要转成 yyyy-mm-dd,土耳其当地时间),
+   {"placed_at": "YYYY-MM-DD HH:MM"(票头上的日期时间原样给出,不要自己换算时区;dd/mm/yyyy 要转成 yyyy-mm-dd),
     "status": "待开赛" 或 "已赢" 或 "未中" 或 "未知"(票头绿色/Kazandı=已赢,红色/Kaybetti=未中,灰色且写 Maks. Kazanç=待开赛),
-    "total_odds": 数字, "stake": "300,000 TL"(投注额), "payout": "636,000 TL"(状态已赢时是实际赢得,否则是最高可赢),
-    "legs": [{"home": 主队, "away": 客队, "kickoff": "YYYY-MM-DD HH:MM"(土耳其当地时间;"Bugün/今天"=placed_at 当天,"Yarın"=次日;只有日期没有年份的用 placed_at 的年份;看不清就 null),
+    "total_odds": 数字, "stake": "300,000 TL"(投注额), "payout": "636,000 TL"(状态已赢时是实际赢得,否则是最高可赢;金额带上票面货币,如 TL、元),
+    "legs": [{"home": 主队, "away": 客队, "kickoff": "YYYY-MM-DD HH:MM"(票面时间原样,不换算时区;"Bugün/今天"=placed_at 当天,"Yarın/明天"=次日;只有日期没有年份的用 placed_at 的年份;看不清就 null),
               "market": "总进球"/"牌分(5,5)"/"胜平负"等玩法, "pick": "大 3.5"/"小 2.5"/"主胜"等选项, "odds": 数字,
               "score": 已出的比分如 "3-3" 否则 null, "result": "赢" 或 "输" 或 "待定"}]}
    没有的字段写 null,看不清的写 null,不要猜。zh 字段写一句话概括这张投注单。
 4. 非投注单图片 slip 填 null,zh 用一句话客观描述图片里的文字和内容(比分截图要写出球队和比分)。
 5. 常用词: Üst=大(球), Alt=小(球), Toplam Gol=总进球, Karşılıklı Gol=双方进球, Maç Sonucu=胜平负, Kart Puanı=牌分, Kupon=投注单, Kupon Tutarı=投注额, Toplam Oran=总赔率, Maks. Kazanç=最高可赢, Kazandı=已赢, Bugün=今天, Yurt dışı bilgi maçı=境外消息场, iddaa=土耳其体育博彩, tercih=选择。
-6. images 数组长度必须等于图片数量(没有图片就是空数组)。"""
+6. images 数组长度必须等于图片数量(没有图片就是空数组)。
+7. is_bet: 这个帖子(正文或图片)展示了一张足球投注单/下单截图,或者给出了明确的足球投注推荐(具体比赛加玩法选项,例如"周四001 主胜""皇家贝蒂斯让球胜"的推荐、串关推荐图、推荐表)时为 true。闲聊、感叹、晒战绩总结但没有具体单子或推荐、拉人进群/Telegram 引流、广告、互动抽奖、非足球的彩票号码(如 3D/排列三/双色球/快乐8 号码)一律为 false。拿不准时为 false。"""
 
 
 _DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
-TR_TO_BJ = timedelta(hours=5)                      # 土耳其全年 UTC+3, 北京 UTC+8
+# 各账号投注单票面时间所在时区(UTC 偏移小时); 没列出的按北京时间(+8)处理。土耳其全年 UTC+3
+SLIP_TZ = {"futbolapexx": 3}
 
 
-def to_bj(s: Any) -> Optional[str]:
-    """土耳其当地时间字符串 -> 北京时间 'MM-DD HH:MM'; 格式不对返回 None。"""
+def slip_tz(account: str) -> int:
+    return SLIP_TZ.get(account, 8)
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def is_chinese(text: str) -> bool:
+    """正文主要是中文(汉字占字母数字的 30% 以上)时不用翻译。"""
+    t = re.sub(r"https?://\S+|@\w+|\s+", "", text or "")
+    return bool(t) and len(_CJK_RE.findall(t)) / max(1, len(t)) >= 0.3
+
+
+def to_bj(s: Any, tz: int = 3) -> Optional[str]:
+    """票面当地时间字符串(UTC+tz) -> 北京时间 'MM-DD HH:MM'; 格式不对返回 None。"""
     if not isinstance(s, str) or not _DT_RE.match(s.strip()):
         return None
     try:
-        return (datetime.strptime(s.strip(), "%Y-%m-%d %H:%M") + TR_TO_BJ).strftime("%m-%d %H:%M")
+        return (datetime.strptime(s.strip(), "%Y-%m-%d %H:%M") + timedelta(hours=8 - tz)).strftime("%m-%d %H:%M")
     except ValueError:
         return None
 
@@ -299,7 +318,7 @@ def fmt_money(x: Any) -> Optional[str]:
     return f"{txt} {unit}".strip()
 
 
-def clean_slip(sl: Any) -> Optional[Dict[str, Any]]:
+def clean_slip(sl: Any, tz: int = 3) -> Optional[Dict[str, Any]]:
     """模型给的投注单对象 -> 页面用的结构(时间换成北京时间)。没有任何场次就不当投注单。"""
     if not isinstance(sl, dict):
         return None
@@ -307,15 +326,21 @@ def clean_slip(sl: Any) -> Optional[Dict[str, Any]]:
     for lg in sl.get("legs") or []:
         if not isinstance(lg, dict) or not (lg.get("home") or lg.get("away")):
             continue
-        legs.append({"home": str(lg.get("home") or "").strip(), "away": str(lg.get("away") or "").strip(), "kickoffBj": to_bj(lg.get("kickoff")),
+        legs.append({"home": str(lg.get("home") or "").strip(), "away": str(lg.get("away") or "").strip(), "kickoffBj": to_bj(lg.get("kickoff"), tz),
                      "market": str(lg.get("market") or "").strip(), "pick": str(lg.get("pick") or "").strip(), "odds": _num(lg.get("odds")),
                      "score": (str(lg["score"]).strip() if lg.get("score") else None),
                      "result": lg.get("result") if lg.get("result") in ("赢", "输", "待定") else None})
     if not legs:
         return None
     st = sl.get("status") if sl.get("status") in ("待开赛", "已赢", "未中", "未知") else "未知"
-    return {"status": st, "placedBj": to_bj(sl.get("placed_at")), "totalOdds": _num(sl.get("total_odds")),
-            "stake": fmt_money(sl.get("stake")), "payout": fmt_money(sl.get("payout")), "legs": legs}
+    stake, payout = fmt_money(sl.get("stake")), fmt_money(sl.get("payout"))
+    notes = []
+    if tz != 8:
+        notes.append(f"图片里的时间是 UTC{tz:+d} 当地时间,已换算成北京时间")
+    if "TL" in f"{stake} {payout}":
+        notes.append("金额为土耳其里拉(TL)")
+    return {"status": st, "placedBj": to_bj(sl.get("placed_at"), tz), "totalOdds": _num(sl.get("total_odds")),
+            "stake": stake, "payout": payout, "legs": legs, "note": ";".join(notes) or None}
 
 
 def _complete(content: List[Dict[str, Any]]) -> str:
@@ -329,7 +354,7 @@ def _complete(content: List[Dict[str, Any]]) -> str:
     return "".join(buf)
 
 
-def parse_translation(raw: str, n_images: int) -> Optional[Dict[str, Any]]:
+def parse_translation(raw: str, n_images: int, tz: int = 3) -> Optional[Dict[str, Any]]:
     m = re.search(r"\{.*\}", raw or "", re.S)
     if not m:
         return None
@@ -340,17 +365,20 @@ def parse_translation(raw: str, n_images: int) -> Optional[Dict[str, Any]]:
     imgs = []
     for x in (d.get("images") if isinstance(d.get("images"), list) else []):
         if isinstance(x, dict):
-            imgs.append({"zh": str(x.get("zh") or "").strip(), "slip": clean_slip(x.get("slip"))})
+            imgs.append({"zh": str(x.get("zh") or "").strip(), "slip": clean_slip(x.get("slip"), tz)})
         else:
             imgs.append({"zh": str(x), "slip": None})
     imgs = (imgs + [{"zh": "图片内容未识别", "slip": None}] * n_images)[:n_images]
-    return {"text_zh": str(d.get("text_zh") or "").strip(), "images": imgs}
+    is_bet = d.get("is_bet")
+    if not isinstance(is_bet, bool):
+        is_bet = any(i["slip"] for i in imgs)                   # 模型没给判断: 有投注单就算
+    return {"text_zh": str(d.get("text_zh") or "").strip(), "is_bet": is_bet, "images": imgs}
 
 
-def translate(text: str, images: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def translate(text: str, images: List[Dict[str, Any]], tz: int = 3) -> Optional[Dict[str, Any]]:
     content: List[Dict[str, Any]] = [{"type": "image", "source": {"type": "base64", "media_type": im["mime"], "data": base64.b64encode(im["data"]).decode()}} for im in images]
     content.append({"type": "text", "text": f"帖子正文:\n{text or '(无正文)'}\n\n图片数量: {len(images)}"})
-    return parse_translation(_complete(content), len(images))
+    return parse_translation(_complete(content), len(images), tz)
 
 
 # ---------------------------------------------------------------- 入库与任务
@@ -372,14 +400,19 @@ def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
     res = {"translated": 0, "failed": 0}
     with get_db() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT post_id, text_orig, image_urls FROM tweet_posts WHERE translated_at IS NULL AND translate_tries<3 ORDER BY posted_at DESC LIMIT %s", (limit,))
+        cur.execute("SELECT post_id, account, text_orig, image_urls FROM tweet_posts WHERE translated_at IS NULL AND translate_tries<3 ORDER BY posted_at DESC LIMIT %s", (limit,))
         todo = list(cur.fetchall() or [])
     for r in todo:
         urls = json.loads(r["image_urls"]) if r.get("image_urls") else []
         imgs = [d for d in (download_image(u) for u in urls) if d]
         text = r["text_orig"] or ""
         try:
-            tr = translate(text, imgs) if (text or imgs) else {"text_zh": "", "images": []}
+            if not imgs and not text:
+                tr = {"text_zh": "", "is_bet": False, "images": []}
+            else:
+                tr = translate(text, imgs, slip_tz(r["account"]))
+                if tr and not imgs and is_chinese(text):             # 中文纯文字帖: 正文原样, 只用模型的投注判断
+                    tr["text_zh"] = text
         except Exception as e:  # noqa: BLE001
             logger.warning("推特翻译失败 %s: %s", r["post_id"], e)
             tr = None
@@ -392,8 +425,8 @@ def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
             for i, d in enumerate(imgs):
                 cur.execute("INSERT INTO tweet_images (post_id, idx, mime, data) VALUES (%s,%s,%s,%s) ON DUPLICATE KEY UPDATE mime=VALUES(mime), data=VALUES(data)",
                             (r["post_id"], i, d["mime"], d["data"]))
-            cur.execute("UPDATE tweet_posts SET text_zh=%s, image_zh=%s, image_n=%s, translated_at=UTC_TIMESTAMP() WHERE post_id=%s",
-                        (tr["text_zh"], json.dumps(tr["images"], ensure_ascii=False), len(imgs), r["post_id"]))
+            cur.execute("UPDATE tweet_posts SET text_zh=%s, image_zh=%s, image_n=%s, is_bet=%s, translated_at=UTC_TIMESTAMP() WHERE post_id=%s",
+                        (tr["text_zh"], json.dumps(tr["images"], ensure_ascii=False), len(imgs), 1 if tr.get("is_bet") else 0, r["post_id"]))
             res["translated"] += 1
     return res
 
@@ -454,14 +487,15 @@ def tick() -> None:
     now = datetime.utcnow()
     if _state["last_run"] is None:
         _state["last_run"] = _last_run_from_db()
-    if due(now, _state["last_run"]):
-        any_ok = False
-        for a in accounts():
+    run_due = due(now, _state["last_run"])
+    any_ok = False
+    for a in accounts():
+        if run_due or not _backfilled(a):                         # 新加的账号不用等到明天, 马上补抓一个月
             r = run_once(a)
             any_ok = any_ok or r["ok"]
             logger.info("推特 %s(%s): 取到 %s 条, 新增 %s", a, r["mode"], r["fetched"], r["new"])
-        if any_ok:
-            _state["last_run"] = now                              # 失败(代理/镜像不可用)不记, 下一个 tick 重试
+    if run_due and any_ok:
+        _state["last_run"] = now                                  # 失败(代理/镜像不可用)不记, 下一个 tick 重试
     r = translate_pending()
     if r["translated"] or r["failed"]:
         logger.info("推特翻译: 成功 %s, 失败 %s", r["translated"], r["failed"])
@@ -492,22 +526,28 @@ def start() -> None:
 
 
 # ---------------------------------------------------------------- 读取(接口用)
-def _img_item(x: Any) -> Dict[str, Any]:
+def _img_item(x: Any, account: str = "") -> Dict[str, Any]:
     if isinstance(x, dict):
         sl = x.get("slip")
-        if isinstance(sl, dict):                          # 早期存的金额是原始写法, 展示时统一格式
+        if isinstance(sl, dict):                          # 早期存的金额是原始写法、没有备注字段, 展示时统一格式并补上
             sl = {**sl, "stake": fmt_money(sl.get("stake")), "payout": fmt_money(sl.get("payout"))}
+            if "note" not in sl:
+                tz = slip_tz(account)
+                notes = ([f"图片里的时间是 UTC{tz:+d} 当地时间,已换算成北京时间"] if tz != 8 else []) + (["金额为土耳其里拉(TL)"] if "TL" in f"{sl['stake']} {sl['payout']}" else [])
+                sl["note"] = ";".join(notes) or None
         return {"zh": x.get("zh") or "", "slip": sl}
     return {"zh": x or "", "slip": None}                  # 早期只存了一句话
 
 
-def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None, bet_only: bool = True) -> List[Dict[str, Any]]:
     ensure_tables()
     sql = "SELECT post_id, account, posted_at, text_orig, text_zh, image_zh, image_n, translated_at FROM tweet_posts WHERE 1=1"
     args: List[Any] = []
     if account:
         sql += " AND account=%s"
         args.append(account)
+    if bet_only:
+        sql += " AND is_bet=1"                                    # 默认只看投注/下单帖; 还没判断的(NULL)先不显示
     if before:
         sql += " AND post_id<%s"
         args.append(before)
@@ -525,7 +565,7 @@ def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[
             imgs = []
         out.append({"postId": r["post_id"], "account": r["account"], "postedAt": (r["posted_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M"),
                     "ts": int(r["posted_at"].replace(tzinfo=timezone.utc).timestamp()), "textOrig": r["text_orig"], "textZh": r["text_zh"],
-                    "images": [{"idx": i, **_img_item(imgs[i] if i < len(imgs) else None)} for i in range(int(r["image_n"] or 0))],
+                    "images": [{"idx": i, **_img_item(imgs[i] if i < len(imgs) else None, r["account"])} for i in range(int(r["image_n"] or 0))],
                     "translated": bool(r["translated_at"]), "url": f"https://x.com/{r['account']}/status/{r['post_id']}"})
     return out
 
