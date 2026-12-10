@@ -71,7 +71,7 @@
           <text class="action-desc">非竞彩 AI 分析</text>
         </view>
         <view class="action-card" @tap="goTweets">
-          <text class="action-label">投注贴</text>
+          <text class="action-label">投注贴<text v-if="tweetsDot" class="red-dot"></text></text>
           <text class="action-desc">推特投注信息流</text>
         </view>
         <view class="action-card" @tap="goRecord">
@@ -155,6 +155,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
+import { request } from '@/utils/http'
 import { useBetStore } from '@/stores/betStore'
 import { useConfigStore } from '@/stores/configStore'
 import { useStatStore } from '@/stores/statStore'
@@ -284,7 +285,25 @@ function goPredict() {
   uni.navigateTo({ url: '/pages/predict/predict' })
 }
 
+const TW_SEEN_KEY = 'tweets_seen_ts'
+const tweetsDot = ref(false)
+let tweetsLatest = 0
+function readSeen() {
+  try { return Number(uni.getStorageSync(TW_SEEN_KEY)) || 0 } catch (e) { return 0 }
+}
+async function checkTweetsDot() {
+  try {
+    const r = await request({ url: '/api/tweets/latest', timeout: 10000 })
+    tweetsLatest = Number(r?.ts) || 0
+    tweetsDot.value = tweetsLatest > readSeen()
+  } catch (e) { /* 红点拿不到就不显示 */ }
+}
+
 function goTweets() {
+  if (tweetsLatest) {
+    try { uni.setStorageSync(TW_SEEN_KEY, tweetsLatest) } catch (e) { /* ignore */ }
+  }
+  tweetsDot.value = false
   uni.navigateTo({ url: '/pages/tweets/list' })
 }
 
@@ -323,6 +342,7 @@ function handleRecordSuccess() {
 
 onShow(() => {
   uni.$emit('tab-active', 'home')
+  checkTweetsDot()
 })
 </script>
 
@@ -573,6 +593,16 @@ onShow(() => {
   font-weight: 600;
   color: #0d9488;
   display: block;
+}
+
+.red-dot {
+  display: inline-block;
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 50%;
+  background: #ef4444;
+  margin-left: 8rpx;
+  vertical-align: top;
 }
 
 .action-desc {

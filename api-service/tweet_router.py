@@ -22,6 +22,12 @@ def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] 
     return {"accounts": accts, "account": account, "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if account else []}
 
 
+@router.get("/latest")
+def latest(user_id: int = Depends(require_auth)):
+    import tweet_feed
+    return {"ts": tweet_feed.latest_bet_ts()}
+
+
 @router.get("/image/{post_id}/{idx}")
 def image(post_id: str, idx: int):
     import tweet_feed

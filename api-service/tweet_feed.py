@@ -603,6 +603,17 @@ def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[
     return out
 
 
+def latest_bet_ts() -> int:
+    """所有账号里最新一条投注贴的发帖时间戳(秒); 没有返回 0。首页红点用。"""
+    ensure_tables()
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT MAX(posted_at) AS t FROM tweet_posts WHERE is_bet=1")
+        r = cur.fetchone()
+    t = r and r.get("t")
+    return int(t.replace(tzinfo=timezone.utc).timestamp()) if t else 0
+
+
 def get_image(post_id: str, idx: int) -> Optional[Dict[str, Any]]:
     ensure_tables()
     with get_db() as conn:

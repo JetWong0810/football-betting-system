@@ -124,6 +124,11 @@
           :class="{ active: dirFilters.includes('single') }"
           @tap="toggleFilter('single')"
         >单关</text>
+        <text
+          class="ctrl-btn deep"
+          :class="{ active: dirFilters.includes('deep') }"
+          @tap="toggleFilter('deep')"
+        >深盘≥0.75</text>
       </view>
       <view class="ctrl-row">
         <text class="ctrl-lab">变动</text>
@@ -851,12 +856,13 @@ const filteredItems = computed(() => {
   let list = sortedItems.value
   const dirs = dirFilters.value
   if (dirs.length) {
-    const dirSet = dirs.filter(k => k !== 'hit' && k !== 'sample8' && k !== 'hitPct65' && k !== 'score48' && k !== 'single' && k !== 'hasNote')
+    const dirSet = dirs.filter(k => k !== 'hit' && k !== 'sample8' && k !== 'hitPct65' && k !== 'score48' && k !== 'single' && k !== 'deep' && k !== 'hasNote')
     const needHit = dirs.includes('hit')
     const needSample8 = dirs.includes('sample8')
     const needHitPct65 = dirs.includes('hitPct65')
     const needScore48 = dirs.includes('score48')
     const needSingle = dirs.includes('single')
+    const needDeep = dirs.includes('deep')
     const needNote = dirs.includes('hasNote')
     list = list.filter(it => {
       const okDir = !dirSet.length || dirSet.includes(it.f6?.direction || 'neutral')
@@ -865,8 +871,9 @@ const filteredItems = computed(() => {
       const okHitPct = !needHitPct65 || itemHitPct(it) >= 65
       const okScore = !needScore48 || itemRefScore(it) >= 48
       const okSingle = !needSingle || !!it.isSingle
+      const okDeep = !needDeep || (handicapAbsOf(it) != null && Math.abs(handicapAbsOf(it)) >= 0.75)
       const okNote = !needNote || hasNote(noteMap[it.matchId])
-      return okDir && okHit && okSample && okHitPct && okScore && okSingle && okNote
+      return okDir && okHit && okSample && okHitPct && okScore && okSingle && okDeep && okNote
     })
   }
   const moves = moveFilters.value
