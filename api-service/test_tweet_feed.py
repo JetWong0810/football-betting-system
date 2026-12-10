@@ -62,12 +62,12 @@ def test_parse_html_page():
     assert T.parse_html_date("Dec 8, 2026 · 12:05 AM UTC") == datetime(2026, 12, 8, 0, 5)
 
 
-def test_due_daily_schedule():
-    from datetime import datetime
-    assert T.due(datetime(2026, 12, 10, 1, 0), datetime(2026, 12, 9, 0, 5), 8)           # 北京 9 点, 昨天抓的 -> 该抓
-    assert not T.due(datetime(2026, 12, 10, 1, 0), datetime(2026, 12, 10, 0, 30), 8)     # 今天 8 点后已抓过
-    assert not T.due(datetime(2026, 12, 9, 23, 0), datetime(2026, 12, 9, 0, 30), 8)      # 北京 7 点没到点, 昨天 8 点后抓过 -> 不抓
-    assert T.due(datetime(2026, 12, 9, 23, 0), None, 8)                                   # 从没抓过 -> 立刻抓
+def test_due_interval():
+    from datetime import datetime, timedelta
+    now = datetime(2026, 12, 10, 12, 0)
+    assert T.due(now, None, 3600)
+    assert not T.due(now, now - timedelta(minutes=59), 3600)
+    assert T.due(now, now - timedelta(minutes=60), 3600) and T.due(now, now - timedelta(hours=5), 3600)
 
 
 if __name__ == "__main__":

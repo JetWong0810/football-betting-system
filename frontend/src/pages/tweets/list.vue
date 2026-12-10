@@ -2,7 +2,7 @@
   <view class="tw-page">
     <view class="tw-top">
       <text class="tw-title">帖子翻译</text>
-      <text class="tw-sub">近 30 天 · 每天北京时间 8 点更新 · 已译成中文 · 所有时间均为北京时间</text>
+      <text class="tw-sub">近 30 天 · 每小时更新 · 已译成中文 · 所有时间均为北京时间</text>
       <scroll-view class="tw-acc" scroll-x>
         <view class="tw-acc-row">
           <text v-for="a in accounts" :key="a" class="tw-chip acc" :class="{ on: account === a }" @tap="pick(a)">@{{ a }}</text>
@@ -18,7 +18,7 @@
       <view class="tw-inner">
         <view v-if="loading && !items.length" class="tw-state">加载中…</view>
         <view v-else-if="errText" class="tw-state">{{ errText }}</view>
-        <view v-else-if="!items.length" class="tw-state">没有符合条件的帖子。抓取每天北京时间 8 点进行,新账号首次补抓需要十几分钟;也可以切到「全部帖子」看看</view>
+        <view v-else-if="!items.length" class="tw-state">没有符合条件的帖子。抓取每小时进行,新账号首次补抓需要十几分钟;也可以切到「全部帖子」看看</view>
 
         <view v-for="g in groups" :key="g.day">
           <view class="tw-day"><text class="tw-day-t">{{ g.label }}</text><view class="tw-day-line"></view></view>

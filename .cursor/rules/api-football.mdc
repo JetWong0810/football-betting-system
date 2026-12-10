@@ -45,6 +45,7 @@ alwaysApply: false
 - 快捷提问"进攻或防守"; COMP_NOTE 规定回答要给: 每队本场较之前偏进攻/偏防守/一致、两队攻防能力(只引用数据区数字)、结合战意的压上/收缩和对总进球、让球的方向(无回测不给数值)。
 
 ## 推特帖子跟踪(tweet_feed.py)
-- 定时(30 分钟)抓指定账号(TWEET_ACCOUNTS, 默认 futbolapexx)的公开帖子: 镜像站 RSS(teapawt.org / nitter.cf / teapawt.net 依次试, 每次约 20 条), 需要境外 SOCKS 代理 TWEET_PROXY(如 socks5h://10.10.0.30:23456, 日本代理实测可用, 美国两台代理从开发机连不上)。没配 TWEET_PROXY 不启动。
+- 定时抓指定账号(TWEET_ACCOUNTS, 默认 futbolapexx)的公开帖子: 镜像站 RSS(teapawt.org / nitter.cf / teapawt.net 依次试, 每次约 20 条), 需要境外 SOCKS 代理 TWEET_PROXY(如 socks5h://10.10.0.30:23456, 日本代理实测可用, 美国两台代理从开发机连不上)。没配 TWEET_PROXY 不启动。
 - 正文和图片(多为投注单截图)用聊天同一个模型一次翻成中文, 图片存进 tweet_images(浏览器直连 twimg 在国内打不开), 页面 /pages/tweets/list, 接口 /api/tweets(登录) 与 /api/tweets/image/{id}/{idx}(公开推文截图, 无需登录)。
 - 镜像站是第三方、随时可能换域名或关停, 灰色用法; 帖子内容(尤其荐球号的投注单截图)无法验证, 页面上已写明"只作内容参考"。
+- 抓取节奏: 调度器每 10 分钟醒一次; 距上次成功抓取满 TWEET_FETCH_INTERVAL_SEC(默认 1 小时)就抓一轮 RSS(最近约 20 条); 新账号第一次补抓近 30 天(翻 HTML 页); 翻译每醒一次最多 20 条。多账号用 TWEET_ACCOUNTS(逗号分隔), 页面按账号切换不混流。
