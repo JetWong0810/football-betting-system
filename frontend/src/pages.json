@@ -59,6 +59,17 @@
       }
     },
     {
+      "path": "pages/tweets/list",
+      "style": {
+        "navigationBarTitleText": "帖子翻译",
+        "navigationBarBackgroundColor": "#0d9488",
+        "navigationBarTextStyle": "white",
+        "backgroundColorTop": "#e8f8f5",
+        "backgroundColorBottom": "#f0fdf9",
+        "disableScroll": true
+      }
+    },
+    {
       "path": "pages/bd/list",
       "style": {
         "navigationBarTitleText": "北单比赛",

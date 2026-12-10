@@ -1,0 +1,159 @@
+<template>
+  <view class="tw-page">
+    <view class="tw-top">
+      <text class="tw-title">帖子翻译</text>
+      <text class="tw-sub">近 30 天 · 每天北京时间 8 点更新 · 已译成中文</text>
+      <scroll-view v-if="accounts.length > 1" class="tw-acc" scroll-x>
+        <view class="tw-acc-row">
+          <text class="tw-chip" :class="{ on: !account }" @tap="pick('')">全部</text>
+          <text v-for="a in accounts" :key="a" class="tw-chip" :class="{ on: account === a }" @tap="pick(a)">@{{ a }}</text>
+        </view>
+      </scroll-view>
+    </view>
+
+    <scroll-view class="tw-list" scroll-y refresher-enabled :refresher-triggered="refreshing" @refresherrefresh="onRefresh" @scrolltolower="more">
+      <view class="tw-inner">
+        <view v-if="loading && !items.length" class="tw-state">加载中…</view>
+        <view v-else-if="errText" class="tw-state">{{ errText }}</view>
+        <view v-else-if="!items.length" class="tw-state">还没有帖子。抓取在服务启动或每天 8 点进行,首次需要几分钟</view>
+
+        <view v-for="g in groups" :key="g.day">
+          <view class="tw-day"><text class="tw-day-t">{{ g.label }}</text><view class="tw-day-line"></view></view>
+          <view v-for="p in g.items" :key="p.postId" class="tw-card">
+            <view class="tw-head">
+              <view class="tw-avatar"><text>{{ initial(p.account) }}</text></view>
+              <view class="tw-who">
+                <text class="tw-name">@{{ p.account }}</text>
+                <text class="tw-time">{{ p.postedAt.slice(6) }} · {{ ago(p.ts) }}</text>
+              </view>
+              <text class="tw-link" @tap="copyLink(p)">复制链接</text>
+            </view>
+
+            <text v-if="p.textZh" class="tw-zh" user-select>{{ p.textZh }}</text>
+            <text v-else-if="!p.translated" class="tw-zh pending">翻译中,稍后刷新</text>
+
+            <view v-if="p.images.length" class="tw-imgs" :class="'n' + Math.min(p.images.length, 2)">
+              <image v-for="im in p.images" :key="im.idx" class="tw-pic" :src="imgUrl(p, im)" mode="widthFix" @tap="preview(p, im)" />
+            </view>
+            <view v-for="im in p.images" :key="'c' + im.idx">
+              <text v-if="im.zh" class="tw-cap" user-select>{{ im.zh }}</text>
+            </view>
+
+            <view v-if="p.textOrig" class="tw-orig-bar" @tap="toggle(p.postId)">
+              <text class="tw-orig-t">{{ open[p.postId] ? '收起原文' : '看原文(土耳其语)' }}</text>
+            </view>
+            <text v-if="open[p.postId]" class="tw-orig" user-select>{{ p.textOrig }}</text>
+          </view>
+        </view>
+
+        <view v-if="items.length" class="tw-state small">{{ done ? '已到最早的帖子' : (loading ? '加载中…' : '上滑加载更多') }}</view>
+        <view class="tw-foot">投注单截图是账号自己发布的图片,无法验证真假,内容只作参考,不构成推荐。</view>
+      </view>
+    </scroll-view>
+  </view>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+import { onLoad } from '@dcloudio/uni-app'
+import { requireAuth } from '@/utils/auth'
+import { request, BASE_URL } from '@/utils/http'
+
+const items = ref([])
+const accounts = ref([])
+const account = ref('')
+const loading = ref(false)
+const refreshing = ref(false)
+const done = ref(false)
+const errText = ref('')
+const open = ref({})
+
+const WEEK = ['日', '一', '二', '三', '四', '五', '六']
+const groups = computed(() => {
+  const map = new Map()
+  for (const p of items.value) {
+    const d = (p.postedAt || '').slice(0, 5)
+    if (!map.has(d)) map.set(d, [])
+    map.get(d).push(p)
+  }
+  return [...map.entries()].map(([day, list]) => {
+    const [m, d] = day.split('-').map(Number)
+    const wk = new Date(new Date().getFullYear(), m - 1, d).getDay()
+    return { day, label: `${m}月${d}日 周${WEEK[wk]}`, items: list }
+  })
+})
+
+const initial = (a) => String(a || '?').slice(0, 1).toUpperCase()
+function ago(ts) {
+  const s = Math.floor(Date.now() / 1000) - ts
+  if (s < 60) return '刚刚'
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`
+  return `${Math.floor(s / 86400)} 天前`
+}
+const imgUrl = (p, im) => `${BASE_URL}/api/tweets/image/${p.postId}/${im.idx}`
+const toggle = (id) => { open.value = { ...open.value, [id]: !open.value[id] } }
+function preview(p, im) { uni.previewImage({ urls: p.images.map((x) => imgUrl(p, x)), current: imgUrl(p, im) }) }
+function copyLink(p) { uni.setClipboardData({ data: p.url, success: () => uni.showToast({ title: '已复制', icon: 'none' }) }) }
+
+async function load(reset) {
+  if (loading.value || (done.value && !reset)) return
+  loading.value = true
+  errText.value = ''
+  try {
+    const before = !reset && items.value.length ? items.value[items.value.length - 1].postId : ''
+    const r = await request({ url: '/api/tweets', data: { account: account.value, limit: 20, before }, timeout: 30000 })
+    accounts.value = r.accounts || []
+    const got = r.items || []
+    items.value = reset ? got : [...items.value, ...got]
+    done.value = got.length < 20
+  } catch (e) {
+    errText.value = '加载失败,稍后再试'
+  } finally {
+    loading.value = false
+  }
+}
+function pick(a) { account.value = a; done.value = false; load(true) }
+function more() { load(false) }
+async function onRefresh() {
+  refreshing.value = true
+  done.value = false
+  await load(true)
+  refreshing.value = false
+}
+
+onLoad(() => { if (requireAuth()) load(true) })
+</script>
+
+<style lang="scss" scoped>
+.tw-page { display: flex; flex-direction: column; height: calc(100vh - var(--window-top, 0px) - var(--window-bottom, 0px)); background: #f0fdf9; }
+.tw-top { flex-shrink: 0; background: #fff; border-bottom: 1rpx solid #e2e8f0; padding: 16rpx 24rpx 14rpx; }
+.tw-title { display: block; font-size: 32rpx; font-weight: 700; color: #0f172a; }
+.tw-sub { display: block; font-size: 21rpx; color: #64748b; margin-top: 4rpx; }
+.tw-acc { white-space: nowrap; margin-top: 10rpx; }
+.tw-acc-row { display: inline-flex; gap: 10rpx; }
+.tw-chip { font-size: 22rpx; color: #475569; padding: 6rpx 18rpx; border-radius: 6rpx; background: #f1f5f9; border: 1rpx solid transparent; &.on { color: #0f766e; background: #f0fdfa; border-color: #5eead4; font-weight: 600; } }
+.tw-list { flex: 1; min-height: 0; }
+.tw-inner { padding: 8rpx 24rpx 60rpx; }
+.tw-state { text-align: center; color: #94a3b8; font-size: 24rpx; padding: 60rpx 0; &.small { padding: 24rpx 0 8rpx; font-size: 22rpx; } }
+.tw-day { display: flex; align-items: center; gap: 14rpx; margin: 22rpx 0 12rpx; }
+.tw-day-t { font-size: 23rpx; font-weight: 700; color: #0f766e; flex-shrink: 0; }
+.tw-day-line { flex: 1; height: 1rpx; background: #cfe9e3; }
+.tw-card { background: #fff; border: 1rpx solid #e2e8f0; border-radius: 6rpx; padding: 20rpx 22rpx; margin-bottom: 16rpx; box-shadow: 0 2rpx 10rpx rgba(15, 23, 42, 0.04); }
+.tw-head { display: flex; align-items: center; gap: 16rpx; margin-bottom: 12rpx; }
+.tw-avatar { width: 56rpx; height: 56rpx; border-radius: 6rpx; background: #0d9488; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 26rpx; font-weight: 700; flex-shrink: 0; }
+.tw-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tw-name { font-size: 25rpx; font-weight: 700; color: #0f172a; }
+.tw-time { font-size: 20rpx; color: #94a3b8; margin-top: 2rpx; }
+.tw-link { font-size: 20rpx; color: #0d9488; flex-shrink: 0; }
+.tw-zh { display: block; font-size: 28rpx; color: #0f172a; line-height: 1.65; white-space: pre-wrap; word-break: break-word; &.pending { color: #b45309; font-size: 23rpx; } }
+.tw-imgs { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 14rpx; }
+.tw-imgs.n1 .tw-pic { width: 100%; }
+.tw-imgs.n2 .tw-pic { width: calc(50% - 5rpx); }
+.tw-pic { border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #f8fafc; }
+.tw-cap { display: block; margin-top: 10rpx; padding: 10rpx 14rpx; font-size: 24rpx; line-height: 1.55; color: #134e4a; background: #f0fdfa; border-radius: 6rpx; word-break: break-word; }
+.tw-orig-bar { margin-top: 12rpx; }
+.tw-orig-t { font-size: 21rpx; color: #64748b; }
+.tw-orig { display: block; margin-top: 8rpx; padding: 10rpx 14rpx; font-size: 22rpx; color: #64748b; line-height: 1.5; background: #f8fafc; border-radius: 6rpx; white-space: pre-wrap; word-break: break-word; }
+.tw-foot { margin-top: 18rpx; font-size: 20rpx; color: #94a3b8; line-height: 1.5; text-align: center; }
+</style>

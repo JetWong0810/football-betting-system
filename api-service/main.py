@@ -56,6 +56,8 @@ from match_chat.router import router as match_chat_router  # noqa: E402
 app.include_router(match_chat_router)
 from custom_router import router as custom_match_router  # noqa: E402
 app.include_router(custom_match_router)
+from tweet_router import router as tweet_router  # noqa: E402
+app.include_router(tweet_router)
 from bd_router import router as bd_router  # noqa: E402
 app.include_router(bd_router)
 from wx_articles.router import router as wx_router  # noqa: E402
@@ -354,6 +356,8 @@ async def startup_event():
         _af_live_start()
         from api_football.hist_auto import start as _af_hist_start
         _af_hist_start()
+        from tweet_feed import start as _tweet_start
+        _tweet_start()
     except Exception as e:  # noqa: BLE001  映射失败不影响 API 启动
         logger.warning(f"API-Football 自动映射启动失败: {e}")
 

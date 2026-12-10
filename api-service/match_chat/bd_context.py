@@ -114,7 +114,7 @@ def build_bd_context(match_id: str) -> Dict[str, Any]:
     else:
         form = ("\n【交锋历史】本场交锋/近期战绩/未来赛程尚未抓取。需要用户说\"请关联本场交锋和近期战绩\"才会实时抓取。")
     af_text = ""
-    for mod in ("injuries", "lineups", "comp_compare", "referee"):          # 已对应到 API-Football 时, 北单场次也有伤停/首发/裁判(没映射则为空串)
+    for mod in ("injuries", "lineups", "comp_compare", "attack_defense", "referee"):          # 已对应到 API-Football 时, 北单场次也有伤停/首发/裁判(没映射则为空串)
         try:
             m_ = __import__(f"api_football.{mod}", fromlist=["render"])
             af_text += m_.render(match_id, ht, at_n) or ""

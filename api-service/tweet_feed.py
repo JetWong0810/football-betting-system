@@ -1,0 +1,451 @@
+"""推特账号帖子跟踪: 抓取指定账号的公开帖子(首次补抓最近一个月, 之后每天北京时间 8 点抓新的), 把正文和图片(多为投注单截图)里的比赛信息翻译成中文并存库, 给页面浏览。
+
+抓取: 通过镜像站的 RSS(不登录; 镜像站在境外, 需要 SOCKS 代理, 环境变量 TWEET_PROXY, 形如 socks5h://10.10.0.30:23456),
+      依次尝试几个镜像域名, 每次约最近 20 条。图片通过同一代理下载后存进库(浏览器直接访问 twimg 在国内打不开)。
+翻译: 用聊天同一个模型, 一次请求同时给正文和图片, 输出中文; 比赛/球队名用中文通用译名, 看不清的写"图片看不清", 不猜。
+只读公开内容; 只写 tweet_posts / tweet_images 两张自有表。
+"""
+from __future__ import annotations
+
+import base64
+import html
+import json
+import logging
+import os
+import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, Dict, List, Optional
+import xml.etree.ElementTree as ET
+
+import requests
+
+from database import get_db
+
+logger = logging.getLogger(__name__)
+
+MIRRORS = [m.strip() for m in os.getenv("TWEET_MIRRORS", "teapawt.org,nitter.cf,teapawt.net").split(",") if m.strip()]
+BACKFILL_DAYS = int(os.getenv("TWEET_BACKFILL_DAYS", "30"))      # 首次只补抓最近一个月
+DAILY_HOUR_BJ = int(os.getenv("TWEET_DAILY_HOUR_BJ", "8"))       # 每天北京时间几点抓新帖
+TICK_SEC = 600                                                   # 调度器每 10 分钟醒一次: 到点没抓过就抓, 有没翻译完的就接着翻
+MAX_PAGES = 15
+MAX_TRANSLATE_PER_PASS = 20
+MAX_IMAGES = 3
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/136 Safari/537.36"
+_BJ = timezone(timedelta(hours=8))
+_ID_RE = re.compile(r"/status/(\d+)")
+
+DDL = [
+    """CREATE TABLE IF NOT EXISTS tweet_posts (
+      post_id VARCHAR(32) NOT NULL,
+      account VARCHAR(64) NOT NULL,
+      posted_at DATETIME NOT NULL COMMENT 'UTC',
+      text_orig MEDIUMTEXT,
+      text_zh MEDIUMTEXT,
+      image_zh MEDIUMTEXT COMMENT 'JSON 数组: 每张图片的中文内容(投注单的比赛/玩法/赔率等)',
+      image_n TINYINT NOT NULL DEFAULT 0,
+      translate_tries TINYINT NOT NULL DEFAULT 0,
+      translated_at DATETIME DEFAULT NULL,
+      fetched_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (post_id),
+      KEY idx_acct_time (account, posted_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+    """CREATE TABLE IF NOT EXISTS tweet_accounts (
+      account VARCHAR(64) NOT NULL,
+      backfilled_at DATETIME DEFAULT NULL COMMENT '首次补抓完成时间(UTC)',
+      PRIMARY KEY (account)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+    """CREATE TABLE IF NOT EXISTS tweet_images (
+      post_id VARCHAR(32) NOT NULL,
+      idx TINYINT NOT NULL,
+      mime VARCHAR(32) NOT NULL,
+      data MEDIUMBLOB NOT NULL,
+      PRIMARY KEY (post_id, idx)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+]
+_ready = False
+
+
+def ensure_tables() -> None:
+    global _ready
+    if _ready:
+        return
+    with get_db() as conn:
+        cur = conn.cursor()
+        for d in DDL:
+            cur.execute(d)
+        cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name='image_urls'")
+        if not (cur.fetchone() or {}).get("n"):                  # 早期建的表没有这一列(自有表, 补一列)
+            cur.execute("ALTER TABLE tweet_posts ADD COLUMN image_urls TEXT NULL COMMENT 'JSON 数组: 图片原始地址, 翻译时再下载'")
+    _ready = True
+
+
+def accounts() -> List[str]:
+    return [a.strip().lstrip("@") for a in os.getenv("TWEET_ACCOUNTS", "futbolapexx").split(",") if a.strip()]
+
+
+def _proxies() -> Optional[Dict[str, str]]:
+    p = (os.getenv("TWEET_PROXY") or "").strip()
+    return {"http": p, "https": p} if p else None
+
+
+# ---------------------------------------------------------------- 抓取与解析(纯函数部分可测)
+def parse_rss(xml_text: str, account: str) -> List[Dict[str, Any]]:
+    """RSS -> [{post_id, posted_at(UTC naive), text, images[url], url}], 新→旧。"""
+    ch = ET.fromstring(xml_text).find("channel")
+    out: List[Dict[str, Any]] = []
+    for it in (ch.findall("item") if ch is not None else []):
+        link = it.findtext("link") or it.findtext("guid") or ""
+        m = _ID_RE.search(link)
+        if not m:
+            continue
+        desc = it.findtext("description") or ""
+        imgs = [u for u in re.findall(r'<img[^>]+src="([^"]+)"', desc) if "pbs.twimg.com/media/" in u or "video.twimg.com" in u or "ext_tw_video_thumb" in u]
+        text = re.sub(r"<br\s*/?>", "\n", desc)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = html.unescape(text)
+        text = re.sub(r"https?://(?:teapawt\.\w+|nitter\.\w+|xitter\.\w+)/(?:t\.co/\S+|\S+?/status/(\d+)\S*)", lambda mm: f"https://x.com/i/status/{mm.group(1)}" if mm.group(1) else "", text)
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r"\n\s*\n+", "\n", text).strip()
+        try:
+            t = parsedate_to_datetime(it.findtext("pubDate")).astimezone(timezone.utc).replace(tzinfo=None)
+        except Exception:  # noqa: BLE001
+            continue
+        out.append({"post_id": m.group(1), "posted_at": t, "text": text, "images": imgs[:MAX_IMAGES], "url": f"https://x.com/{account}/status/{m.group(1)}"})
+    return out
+
+
+def fetch_timeline(account: str) -> Optional[List[Dict[str, Any]]]:
+    """依次尝试各镜像; 全部失败返回 None。"""
+    for host in MIRRORS:
+        try:
+            r = requests.get(f"https://{host}/{account}/rss", headers={"User-Agent": UA}, proxies=_proxies(), timeout=20)
+            if r.status_code == 200 and "<rss" in r.text[:500]:
+                rows = parse_rss(r.text, account)
+                if rows:
+                    return rows
+        except Exception as e:  # noqa: BLE001
+            logger.info("推特镜像 %s 失败: %s", host, type(e).__name__)
+    return None
+
+
+_MONTHS = {m: i + 1 for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
+_DATE_RE = re.compile(r"([A-Z][a-z]{2}) (\d{1,2}), (\d{4}) · (\d{1,2}):(\d{2}) (AM|PM) UTC")
+
+
+def parse_html_date(title: str) -> Optional[datetime]:
+    m = _DATE_RE.search(title or "")
+    if not m:
+        return None
+    hh = int(m.group(4)) % 12 + (12 if m.group(6) == "PM" else 0)
+    try:
+        return datetime(int(m.group(3)), _MONTHS[m.group(1)], int(m.group(2)), hh, int(m.group(5)))
+    except (KeyError, ValueError):
+        return None
+
+
+def _clean_html_text(frag: str) -> str:
+    t = re.sub(r"<br\s*/?>", "\n", frag)
+    t = html.unescape(re.sub(r"<[^>]+>", " ", t))
+    t = re.sub(r"https?://(?:teapawt\.\w+|nitter\.\w+|xitter\.\w+)/(?:t\.co/\S+|\S+?/status/(\d+)\S*)", lambda mm: f"https://x.com/i/status/{mm.group(1)}" if mm.group(1) else "", t)
+    t = re.sub(r"[ \t]+", " ", t)
+    return re.sub(r"\n\s*\n+", "\n", t).strip()
+
+
+def parse_html_page(page: str, account: str) -> Dict[str, Any]:
+    """镜像站账号页 HTML -> {items: [{post_id, posted_at, text, images, url, pinned}], next: 下一页 cursor 或 None}。只取该账号自己的帖子(转推不要)。"""
+    items: List[Dict[str, Any]] = []
+    for blk in page.split('<div class="timeline-item')[1:]:
+        head = blk[:300]
+        if f'data-username="{account}"' not in head and f'data-username="{account.lower()}"' not in head:
+            continue
+        if "retweet-header" in blk[:1500]:
+            continue
+        m = _ID_RE.search(blk)
+        d = re.search(r'class="tweet-date"><a[^>]*title="([^"]+)"', blk)
+        t = parse_html_date(d.group(1)) if d else None
+        if not m or not t:
+            continue
+        c = re.search(r'<div class="tweet-content media-body"[^>]*>(.*?)</div>', blk, re.S)
+        text = _clean_html_text(c.group(1)) if c else ""
+        q = re.search(r'<div class="quote-text"[^>]*>(.*?)</div>', blk, re.S)
+        if q:
+            qa = re.search(r'class="username"[^>]*>(@[^<]+)<', blk[blk.find('class="quote'):] if 'class="quote' in blk else "")
+            text = (text + f"\n[引用 {qa.group(1) if qa else ''}] " + _clean_html_text(q.group(1))).strip()
+        imgs = []
+        own = blk.split('<div class="quote')[0]                     # 引用的帖子里的图片不算本帖
+        for u in re.findall(r'class="still-image" href="([^"]+)"', own):
+            u = html.unescape(u)
+            if u.startswith("/pic/"):
+                from urllib.parse import unquote
+                u = "https://pbs.twimg.com/" + re.sub(r"^orig/", "", unquote(u).split("/pic/", 1)[-1])
+            if "pbs.twimg.com/media/" in u:
+                imgs.append(u.split("?")[0])
+        items.append({"post_id": m.group(1), "posted_at": t, "text": text, "images": imgs[:MAX_IMAGES], "url": f"https://x.com/{account}/status/{m.group(1)}",
+                      "pinned": 'class="pinned"' in blk[:600]})
+    nxt = re.search(r'<div class="show-more"><a href="[^"]*[?&]cursor=([^"&]+)"', page)
+    return {"items": items, "next": nxt.group(1) if nxt else None}
+
+
+def fetch_html(account: str, cursor: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    path = f"/{account}" + (f"?cursor={cursor}" if cursor else "")
+    for host in MIRRORS:
+        try:
+            r = requests.get(f"https://{host}{path}", headers={"User-Agent": UA}, proxies=_proxies(), timeout=25)
+            if r.status_code == 200 and "timeline-item" in r.text:
+                return parse_html_page(r.text, account)
+        except Exception as e:  # noqa: BLE001
+            logger.info("推特镜像 %s 页面失败: %s", host, type(e).__name__)
+    return None
+
+
+def collect_since(account: str, days: int) -> Optional[List[Dict[str, Any]]]:
+    """翻页往前取, 直到帖子早于 days 天前(置顶帖不算, 它的时间可能很早)。第一页都取不到返回 None。"""
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    out: Dict[str, Dict[str, Any]] = {}
+    cursor = None
+    for page_no in range(MAX_PAGES):
+        pg = fetch_html(account, cursor)
+        if pg is None:
+            return list(out.values()) if out else None
+        for it in pg["items"]:
+            if it["posted_at"] >= cutoff:
+                out[it["post_id"]] = it
+        normal = [it for it in pg["items"] if not it["pinned"]]
+        if not pg["next"] or (normal and min(it["posted_at"] for it in normal) < cutoff) or not normal:
+            break
+        cursor = pg["next"]
+        time.sleep(2)
+    return sorted(out.values(), key=lambda x: x["posted_at"], reverse=True)
+
+
+def download_image(url: str) -> Optional[Dict[str, Any]]:
+    try:
+        r = requests.get(url, headers={"User-Agent": UA}, proxies=_proxies(), timeout=25)
+        if r.status_code == 200 and r.content and len(r.content) < 6_000_000:
+            mime = (r.headers.get("content-type") or "image/jpeg").split(";")[0]
+            return {"mime": mime if mime.startswith("image/") else "image/jpeg", "data": r.content}
+    except Exception as e:  # noqa: BLE001
+        logger.info("推特图片下载失败: %s", type(e).__name__)
+    return None
+
+
+# ---------------------------------------------------------------- 翻译
+SYSTEM = """你是土耳其语/英语足球博彩内容的翻译。输入是一个推特帖子的正文(可能为空)和若干张图片(多为投注单截图)。
+输出严格的 JSON(不要其他文字): {"text_zh": "正文的中文翻译", "images": ["第1张图片的中文说明", ...]}。
+规则:
+1. 忠实翻译,不润色、不评价、不补充没有的信息;保留 @用户名、数字、赔率、金额原样;网址写成"[链接]"。
+2. 球队和比赛用中文通用译名(如 Beşiktaş=贝西克塔斯, Fenerbahçe=费内巴切, Galatasaray=加拉塔萨雷, Atl Madrid=马德里竞技, PSV=PSV埃因霍温),不确定的保留原文并在括号里写原名。
+3. 投注单图片按这个格式写一行: "投注单:<比赛时间> <主队> - <客队>(<开球时间>),玩法:<玩法> <选项>,赔率 <赔率>,投注额 <金额>,最高可赢 <金额>"。图片里没有的项省略,看不清的写"图片看不清",不要猜。
+4. 非投注单图片(比分、截图、表情包等)用一句话客观描述图片里的文字和内容。
+5. 常用词: Üst=大(球), Alt=小(球), Toplam Gol=总进球, Karşılıklı Gol=双方进球, Maç Sonucu=胜平负, Kupon=投注单, Kupon Tutarı=投注额, Toplam Oran=总赔率, Maks. Kazanç=最高可赢, Bugün=今天, Yurt dışı bilgi maçı=境外消息场, iddaa=土耳其体育博彩, tercih=选择, kazanç=盈利。
+6. images 数组长度必须等于图片数量(没有图片就是空数组)。"""
+
+
+def _complete(content: List[Dict[str, Any]]) -> str:
+    from match_chat.llm import stream_chat
+    buf: List[str] = []
+    for ev in stream_chat(SYSTEM, [{"role": "user", "content": content}], web=False):
+        if ev["type"] == "delta":
+            buf.append(ev["text"])
+        elif ev["type"] == "error":
+            raise RuntimeError(ev.get("text") or "模型接口错误")
+    return "".join(buf)
+
+
+def parse_translation(raw: str, n_images: int) -> Optional[Dict[str, Any]]:
+    m = re.search(r"\{.*\}", raw or "", re.S)
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return None
+    imgs = d.get("images")
+    imgs = [str(x) for x in imgs] if isinstance(imgs, list) else []
+    imgs = (imgs + ["图片内容未识别"] * n_images)[:n_images]
+    return {"text_zh": str(d.get("text_zh") or "").strip(), "images": imgs}
+
+
+def translate(text: str, images: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    content: List[Dict[str, Any]] = [{"type": "image", "source": {"type": "base64", "media_type": im["mime"], "data": base64.b64encode(im["data"]).decode()}} for im in images]
+    content.append({"type": "text", "text": f"帖子正文:\n{text or '(无正文)'}\n\n图片数量: {len(images)}"})
+    return parse_translation(_complete(content), len(images))
+
+
+# ---------------------------------------------------------------- 入库与任务
+def _store(account: str, rows: List[Dict[str, Any]]) -> int:
+    new = 0
+    with get_db() as conn:
+        cur = conn.cursor()
+        for r in rows:
+            cur.execute("INSERT INTO tweet_posts (post_id, account, posted_at, text_orig, image_n, image_urls) VALUES (%s,%s,%s,%s,%s,%s) "
+                        "ON DUPLICATE KEY UPDATE image_urls=COALESCE(image_urls, VALUES(image_urls))",
+                        (r["post_id"], account, r["posted_at"], r["text"], len(r["images"]), json.dumps(r["images"])))
+            new += 1 if cur.rowcount == 1 else 0
+    return new
+
+
+def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
+    """翻译还没译的帖子(新→旧)。图片地址存在库里, 这里才下载。"""
+    ensure_tables()
+    res = {"translated": 0, "failed": 0}
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT post_id, text_orig, image_urls FROM tweet_posts WHERE translated_at IS NULL AND translate_tries<3 ORDER BY posted_at DESC LIMIT %s", (limit,))
+        todo = list(cur.fetchall() or [])
+    for r in todo:
+        urls = json.loads(r["image_urls"]) if r.get("image_urls") else []
+        imgs = [d for d in (download_image(u) for u in urls) if d]
+        text = r["text_orig"] or ""
+        try:
+            tr = translate(text, imgs) if (text or imgs) else {"text_zh": "", "images": []}
+        except Exception as e:  # noqa: BLE001
+            logger.warning("推特翻译失败 %s: %s", r["post_id"], e)
+            tr = None
+        with get_db() as conn:
+            cur = conn.cursor()
+            if tr is None:
+                cur.execute("UPDATE tweet_posts SET translate_tries=translate_tries+1 WHERE post_id=%s", (r["post_id"],))
+                res["failed"] += 1
+                continue
+            for i, d in enumerate(imgs):
+                cur.execute("INSERT INTO tweet_images (post_id, idx, mime, data) VALUES (%s,%s,%s,%s) ON DUPLICATE KEY UPDATE mime=VALUES(mime), data=VALUES(data)",
+                            (r["post_id"], i, d["mime"], d["data"]))
+            cur.execute("UPDATE tweet_posts SET text_zh=%s, image_zh=%s, image_n=%s, translated_at=UTC_TIMESTAMP() WHERE post_id=%s",
+                        (tr["text_zh"], json.dumps(tr["images"], ensure_ascii=False), len(imgs), r["post_id"]))
+            res["translated"] += 1
+    return res
+
+
+def _backfilled(account: str) -> bool:
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT backfilled_at FROM tweet_accounts WHERE account=%s", (account,))
+        r = cur.fetchone()
+    return bool(r and r.get("backfilled_at"))
+
+
+def run_once(account: str) -> Dict[str, Any]:
+    """抓一个账号: 首次补抓最近 BACKFILL_DAYS 天(翻页), 之后用 RSS 取最新约 20 条做增量。只存入库, 翻译另外跑。"""
+    ensure_tables()
+    res: Dict[str, Any] = {"mode": "rss", "fetched": 0, "new": 0, "ok": False}
+    if not _backfilled(account):
+        res["mode"] = "backfill"
+        rows = collect_since(account, BACKFILL_DAYS)
+        if rows is not None:
+            res.update(fetched=len(rows), new=_store(account, rows), ok=True)
+            with get_db() as conn:
+                conn.cursor().execute("INSERT INTO tweet_accounts (account, backfilled_at) VALUES (%s, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE backfilled_at=UTC_TIMESTAMP()", (account,))
+            return res
+    rows = fetch_timeline(account)
+    if rows is None:
+        logger.warning("推特 %s: 所有镜像都没取到(代理或镜像不可用)", account)
+        return res
+    cutoff = datetime.utcnow() - timedelta(days=BACKFILL_DAYS)
+    rows = [r for r in rows if r["posted_at"] >= cutoff]
+    res.update(fetched=len(rows), new=_store(account, rows), ok=True)
+    return res
+
+
+_state = {"last_run": None}
+
+
+def _last_run_from_db() -> Optional[datetime]:
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT MAX(fetched_at) m FROM tweet_posts")
+        r = cur.fetchone()
+    return r.get("m") if r else None
+
+
+def due(now_utc: datetime, last_run: Optional[datetime], hour_bj: int = DAILY_HOUR_BJ) -> bool:
+    """北京时间每天 hour_bj 点之后、当天还没抓过就该抓。(纯函数)"""
+    now_bj = now_utc + timedelta(hours=8)
+    sched_bj = now_bj.replace(hour=hour_bj, minute=0, second=0, microsecond=0)
+    if now_bj < sched_bj:
+        sched_bj -= timedelta(days=1)                            # 今天还没到点: 以昨天的点为准, 这样服务刚启动且超过一天没抓也会立刻补抓
+    sched_utc = sched_bj - timedelta(hours=8)
+    return last_run is None or last_run < sched_utc
+
+
+def tick() -> None:
+    ensure_tables()
+    now = datetime.utcnow()
+    if _state["last_run"] is None:
+        _state["last_run"] = _last_run_from_db()
+    if due(now, _state["last_run"]):
+        any_ok = False
+        for a in accounts():
+            r = run_once(a)
+            any_ok = any_ok or r["ok"]
+            logger.info("推特 %s(%s): 取到 %s 条, 新增 %s", a, r["mode"], r["fetched"], r["new"])
+        if any_ok:
+            _state["last_run"] = now                              # 失败(代理/镜像不可用)不记, 下一个 tick 重试
+    r = translate_pending()
+    if r["translated"] or r["failed"]:
+        logger.info("推特翻译: 成功 %s, 失败 %s", r["translated"], r["failed"])
+
+
+def _loop() -> None:
+    time.sleep(120)
+    while True:
+        try:
+            with get_db() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT GET_LOCK('tweet_feed_loop', 0) AS ok")
+                if (cur.fetchone() or {}).get("ok"):
+                    try:
+                        tick()
+                    finally:
+                        cur.execute("SELECT RELEASE_LOCK('tweet_feed_loop')")
+        except Exception:  # noqa: BLE001
+            logger.exception("推特抓取任务异常")
+        time.sleep(TICK_SEC)
+
+
+def start() -> None:
+    if not (os.getenv("TWEET_PROXY") or "").strip():
+        logger.info("未配置 TWEET_PROXY, 跳过推特帖子抓取")
+        return
+    threading.Thread(target=_loop, daemon=True, name="tweet-feed").start()
+
+
+# ---------------------------------------------------------------- 读取(接口用)
+def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None) -> List[Dict[str, Any]]:
+    ensure_tables()
+    sql = "SELECT post_id, account, posted_at, text_orig, text_zh, image_zh, image_n, translated_at FROM tweet_posts WHERE 1=1"
+    args: List[Any] = []
+    if account:
+        sql += " AND account=%s"
+        args.append(account)
+    if before:
+        sql += " AND post_id<%s"
+        args.append(before)
+    sql += " ORDER BY posted_at DESC, post_id DESC LIMIT %s"
+    args.append(max(1, min(limit, 100)))
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute(sql, tuple(args))
+        rows = list(cur.fetchall() or [])
+    out = []
+    for r in rows:
+        try:
+            imgs = json.loads(r["image_zh"]) if r.get("image_zh") else []
+        except json.JSONDecodeError:
+            imgs = []
+        out.append({"postId": r["post_id"], "account": r["account"], "postedAt": (r["posted_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M"),
+                    "ts": int(r["posted_at"].replace(tzinfo=timezone.utc).timestamp()), "textOrig": r["text_orig"], "textZh": r["text_zh"],
+                    "images": [{"idx": i, "zh": imgs[i] if i < len(imgs) else ""} for i in range(int(r["image_n"] or 0))],
+                    "translated": bool(r["translated_at"]), "url": f"https://x.com/{r['account']}/status/{r['post_id']}"})
+    return out
+
+
+def get_image(post_id: str, idx: int) -> Optional[Dict[str, Any]]:
+    ensure_tables()
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT mime, data FROM tweet_images WHERE post_id=%s AND idx=%s", (post_id, idx))
+        return cur.fetchone()

@@ -70,6 +70,10 @@
           <text class="action-label">北单比赛</text>
           <text class="action-desc">非竞彩 AI 分析</text>
         </view>
+        <view class="action-card" @tap="goTweets">
+          <text class="action-label">帖子翻译</text>
+          <text class="action-desc">推特中文信息流</text>
+        </view>
         <view class="action-card" @tap="goRecord">
           <text class="action-label">快速记录</text>
           <text class="action-desc">手动投注</text>
@@ -278,6 +282,10 @@ const drawdownLevel = computed(() => {
 
 function goPredict() {
   uni.navigateTo({ url: '/pages/predict/predict' })
+}
+
+function goTweets() {
+  uni.navigateTo({ url: '/pages/tweets/list' })
 }
 
 function goBd() {
@@ -544,7 +552,7 @@ onShow(() => {
 /* 快捷操作 */
 .actions-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 12rpx;
   margin-bottom: 24rpx;
 }

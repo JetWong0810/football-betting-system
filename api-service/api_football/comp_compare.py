@@ -59,11 +59,47 @@ def team_family_matches(team_id: int, league_ids: List[int], before_ts: float, n
         gf, ga = (r["hg"], r["ag"]) if r["is_home"] else (r["ag"], r["hg"])
         out.append({"fid": r["fid"], "ts": float(r["ts"]), "lid": r["lid"], "round": r["rnd"], "is_home": bool(r["is_home"]), "opp": r["opp"],
                     "gf": gf, "ga": ga, "formation": r["formation"], "coach": r["coach_name"],
-                    "xi": [p["id"] for p in players], "names": {p["id"]: p.get("name") for p in players}})
+                    "xi": [p["id"] for p in players], "names": {p["id"]: p.get("name") for p in players},
+                    "pos": {p["id"]: p.get("pos") for p in players}})
     return out
 
 
-def analyze(ms: List[Dict[str, Any]], cur_xi: Optional[List[int]], cur_formation: Optional[str], cur_names: Dict[int, str]) -> Dict[str, Any]:
+POS_ZH = {"G": "门将", "D": "后卫", "M": "中场", "F": "前锋"}
+
+
+def formation_tilt(form: Optional[str]) -> Optional[Dict[str, int]]:
+    """阵型字符串 -> {def: 偏防守人数(后卫+后腰), att: 偏进攻人数(前腰+前锋), tilt: att-def}。
+    三段阵型(4-4-2)的中场一半算后腰、一半算前腰; 四段及以上(4-2-3-1)按排位: 第二段是后腰, 其余中场段是前腰。粗略指标, 边翼卫(3-5-2)只能近似。"""
+    try:
+        parts = [int(x) for x in str(form).split("-")]
+    except (TypeError, ValueError):
+        return None
+    if len(parts) < 3 or sum(parts) not in (10, 11):
+        return None
+    d, f, mids = parts[0], parts[-1], parts[1:-1]
+    if len(mids) == 1:
+        dm, am = mids[0] // 2, mids[0] - mids[0] // 2
+    else:
+        dm, am = mids[0], sum(mids[1:])
+    return {"def": d + dm, "att": am + f, "tilt": am + f - d - dm}
+
+
+def _pos_counts(ids, pos: Dict[int, str]) -> Dict[str, int]:
+    out = {"G": 0, "D": 0, "M": 0, "F": 0}
+    for i in ids:
+        if pos.get(i) in out:
+            out[pos[i]] += 1
+    return out
+
+
+def lean_word(delta: Optional[float]) -> str:
+    if delta is None:
+        return "无法判断"
+    return "更偏进攻" if delta >= 1 else "更偏防守" if delta <= -1 else "基本一致"
+
+
+def analyze(ms: List[Dict[str, Any]], cur_xi: Optional[List[int]], cur_formation: Optional[str], cur_names: Dict[int, str],
+            cur_pos: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """纯函数: 同赛事近几场 + 本场首发(可无) -> 描述统计。"""
     out: Dict[str, Any] = {"n": len(ms)}
     if not ms:
@@ -90,6 +126,22 @@ def analyze(ms: List[Dict[str, Any]], cur_xi: Optional[List[int]], cur_formation
         out["newcomers"] = [cur_names.get(p) or str(p) for p in cur_xi if p not in starts]
         need = max(2, (len(ms) + 1) // 2)
         out["regulars_missing"] = [names.get(p) for p, c in starts.most_common() if c >= need and p not in cur_xi][:6]
+        # 进攻/防守倾向: 本场阵型结构 vs 同赛事近几场的平均, 以及新面孔和缺席的常规首发各在什么位置
+        tilts = [t["tilt"] for t in (formation_tilt(m.get("formation")) for m in ms) if t]
+        cur_t = formation_tilt(cur_formation)
+        if tilts and cur_t:
+            avg = sum(tilts) / len(tilts)
+            out["tilt"] = {"cur": cur_t, "avg": round(avg, 1), "delta": round(cur_t["tilt"] - avg, 1), "word": lean_word(cur_t["tilt"] - avg)}
+        allpos: Dict[int, str] = {}
+        for m in ms:
+            allpos.update({k: v for k, v in (m.get("pos") or {}).items() if v})
+        cpos = {**allpos, **{k: v for k, v in (cur_pos or {}).items() if v}}
+        new_ids = [p for p in cur_xi if p not in starts]
+        miss_ids = [p for p, c in starts.most_common() if c >= need and p not in cur_xi]
+        out["new_pos"], out["miss_pos"] = _pos_counts(new_ids, cpos), _pos_counts(miss_ids, cpos)
+        out["cur_pos_counts"] = _pos_counts(cur_xi, cpos)
+        last_pos = _pos_counts(ms[-1]["xi"], {**allpos})
+        out["last_pos_counts"] = last_pos
     return out
 
 
@@ -128,6 +180,15 @@ def _team_block(lab: str, name: str, ms: List[Dict[str, Any]], an: Dict[str, Any
         if an.get("regulars_missing"):
             bits.append("同赛事常规首发本场没进首发: " + "、".join(an["regulars_missing"]))
         L.append("  对照本场: " + ";".join(bits))
+        tl = an.get("tilt")
+        if tl:
+            c = tl["cur"]
+            pc, lc = an.get("cur_pos_counts") or {}, an.get("last_pos_counts") or {}
+            npos, mpos = an.get("new_pos") or {}, an.get("miss_pos") or {}
+            z = lambda d: "/".join(f"{POS_ZH[k]}{d.get(k, 0)}" for k in ("D", "M", "F"))
+            L.append(f"  进攻防守倾向(阵型结构,粗略): 本场 {cur_formation} 偏防守 {c['def']} 人/偏进攻 {c['att']} 人(进攻减防守 {c['tilt']:+d}),"
+                     f"同赛事近几场平均 {tl['avg']:+.1f} → 差 {tl['delta']:+.1f},判断「{tl['word']}」(差 ≥1 算偏进攻,≤-1 算偏防守)"
+                     f";首发位置人数 本场 {z(pc)} vs 上一场 {z(lc)};新面孔位置 {z(npos)};缺席常规首发位置 {z(mpos)}")
     elif an.get("core"):
         L.append("  同赛事近几场的首发核心(出场频次,不是官方预计首发): " + "、".join(an["core"]))
     return L
@@ -160,7 +221,8 @@ def render(match_id: str, home: str, away: str) -> str:
         t = teams.get(str(tid)) or {}
         xi = [p["id"] for p in t.get("xi") or [] if p.get("id")]
         names = {p["id"]: p.get("name") for p in t.get("xi") or [] if p.get("id")}
-        an = analyze(ms, xi or None, t.get("formation"), names)
+        cur_pos = {p["id"]: p.get("pos") for p in t.get("xi") or [] if p.get("id")}
+        an = analyze(ms, xi or None, t.get("formation"), names, cur_pos)
         lines += _team_block(lab, nm, ms, an, bool(xi), t.get("formation"))
         st = _standing_line(mp, int(tid))
         if st:

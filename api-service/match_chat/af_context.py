@@ -161,7 +161,7 @@ def build_af_context(match_id: str) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001
         logger.exception("自选比赛战绩块失败 %s", match_id)
     extra = ""
-    for mod in ("injuries", "lineups", "comp_compare", "referee"):
+    for mod in ("injuries", "lineups", "comp_compare", "attack_defense", "referee"):
         try:
             m_ = __import__(f"api_football.{mod}", fromlist=["render"])
             extra += m_.render(match_id, ht, at) or ""
