@@ -61,6 +61,28 @@ services:
     networks:
       - football-net
 
+  nitter-redis:
+    image: redis:6-alpine
+    container_name: football-nitter-redis
+    restart: always
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - nitter_redis:/data
+    networks:
+      - football-net
+
+  nitter:
+    image: zedeus/nitter:latest
+    container_name: football-nitter
+    restart: always
+    volumes:
+      - ./nitter/nitter.conf:/src/nitter.conf:ro
+      - ./nitter/sessions.jsonl:/src/sessions.jsonl:ro
+    depends_on:
+      - nitter-redis
+    networks:
+      - football-net
+
   scraper:
     build:
       context: ..
@@ -99,6 +121,7 @@ services:
 
 volumes:
   mysql_data:
+  nitter_redis:
 
 networks:
   football-net:

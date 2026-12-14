@@ -64,3 +64,6 @@ certs/
 *.db-shm
 *.db-wal
 *.db-journal
+
+# 自建 nitter 的 X 登录会话(等同账号凭证)
+deploy/nitter/sessions.jsonl

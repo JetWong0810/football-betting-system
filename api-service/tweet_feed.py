@@ -22,11 +22,13 @@ import xml.etree.ElementTree as ET
 
 import requests
 
+from urllib.parse import unquote
+
 from database import get_db
 
 logger = logging.getLogger(__name__)
 
-MIRRORS = [m.strip() for m in os.getenv("TWEET_MIRRORS", "teapawt.org,nitter.cf,teapawt.net").split(",") if m.strip()]
+MIRRORS = [m.strip() for m in os.getenv("TWEET_MIRRORS", "http://nitter:8080,teapawt.org,nitter.cf,teapawt.net").split(",") if m.strip()]
 BACKFILL_DAYS = int(os.getenv("TWEET_BACKFILL_DAYS", "30"))      # 首次只补抓最近一个月
 FETCH_INTERVAL_SEC = int(os.getenv("TWEET_FETCH_INTERVAL_SEC", "3600"))   # 抓新帖的间隔, 默认每小时
 TICK_SEC = 600                                                   # 调度器每 10 分钟醒一次: 到点没抓过就抓, 有没翻译完的就接着翻
@@ -90,12 +92,26 @@ def accounts() -> List[str]:
     return [a.strip().lstrip("@") for a in os.getenv("TWEET_ACCOUNTS", "futbolapexx").split(",") if a.strip()]
 
 
+def _base(host: str) -> tuple:
+    """镜像配置 -> (基础地址, 代理)。带 http(s):// 的是自建 nitter(docker 内网, 不走代理); 否则是境外公共镜像(走代理)。"""
+    if host.startswith(("http://", "https://")):
+        return host.rstrip("/"), None
+    return f"https://{host}", _proxies()
+
+
 def _proxies() -> Optional[Dict[str, str]]:
     p = (os.getenv("TWEET_PROXY") or "").strip()
     return {"http": p, "https": p} if p else None
 
 
 # ---------------------------------------------------------------- 抓取与解析(纯函数部分可测)
+def _pic_to_pbs(u: str) -> str:
+    """自建 nitter 的图片是 https://host/pic/orig/media%2FXXX.jpg, 还原成 pbs.twimg.com 原图地址; 其他原样返回。"""
+    if "/pic/" in u and "pbs.twimg.com" not in u:
+        return "https://pbs.twimg.com/" + re.sub(r"^orig/", "", unquote(u).split("/pic/", 1)[-1])
+    return u
+
+
 def parse_rss(xml_text: str, account: str) -> List[Dict[str, Any]]:
     """RSS -> [{post_id, posted_at(UTC naive), text, images[url], url}], 新→旧。"""
     ch = ET.fromstring(xml_text).find("channel")
@@ -106,7 +122,8 @@ def parse_rss(xml_text: str, account: str) -> List[Dict[str, Any]]:
         if not m:
             continue
         desc = it.findtext("description") or ""
-        imgs = [u for u in re.findall(r'<img[^>]+src="([^"]+)"', desc) if "pbs.twimg.com/media/" in u or "video.twimg.com" in u or "ext_tw_video_thumb" in u]
+        imgs = [_pic_to_pbs(u) for u in re.findall(r'<img[^>]+src="([^"]+)"', desc)]
+        imgs = [u for u in imgs if "pbs.twimg.com/media/" in u or "video.twimg.com" in u or "ext_tw_video_thumb" in u]
         text = re.sub(r"<br\s*/?>", "\n", desc)
         text = re.sub(r"<[^>]+>", " ", text)
         text = html.unescape(text)
@@ -125,7 +142,8 @@ def fetch_timeline(account: str) -> Optional[List[Dict[str, Any]]]:
     """依次尝试各镜像; 全部失败返回 None。"""
     for host in MIRRORS:
         try:
-            r = requests.get(f"https://{host}/{account}/rss", headers={"User-Agent": UA}, proxies=_proxies(), timeout=20)
+            base, px = _base(host)
+            r = requests.get(f"{base}/{account}/rss", headers={"User-Agent": UA}, proxies=px, timeout=20)
             if r.status_code == 200 and "<rss" in r.text[:500]:
                 rows = parse_rss(r.text, account)
                 if rows:
@@ -197,7 +215,8 @@ def fetch_html(account: str, cursor: Optional[str] = None) -> Optional[Dict[str,
     path = f"/{account}" + (f"?cursor={cursor}" if cursor else "")
     for host in MIRRORS:
         try:
-            r = requests.get(f"https://{host}{path}", headers={"User-Agent": UA}, proxies=_proxies(), timeout=25)
+            base, px = _base(host)
+            r = requests.get(f"{base}{path}", headers={"User-Agent": UA}, proxies=px, timeout=25)
             if r.status_code == 200 and "timeline-item" in r.text:
                 return parse_html_page(r.text, account)
         except Exception as e:  # noqa: BLE001
