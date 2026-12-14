@@ -18,14 +18,16 @@ def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] 
         raise HTTPException(status_code=400, detail="before 无效")
     accts = tweet_feed.accounts()
     if account not in accts:
-        account = None                                    # 没指定(或不认识)就是全部账号混在一条信息流里
-    return {"accounts": accts, "account": account or "", "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if accts else []}
+        account = accts[0] if accts else None             # 不把所有账号混在一条流里: 没指定就取第一个账号
+    return {"accounts": accts, "account": account or "", "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if account else []}
 
 
 @router.get("/latest")
 def latest(user_id: int = Depends(require_auth)):
     import tweet_feed
-    return {"ts": tweet_feed.latest_bet_ts()}
+    by = tweet_feed.latest_bet_ts_by_account()
+    accts = tweet_feed.accounts()
+    return {"ts": max(by.values(), default=0), "accounts": {a: by.get(a, 0) for a in accts}}
 
 
 @router.get("/image/{post_id}/{idx}")

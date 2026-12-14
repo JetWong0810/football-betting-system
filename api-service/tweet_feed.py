@@ -653,6 +653,16 @@ def latest_bet_ts() -> int:
     return int(t.replace(tzinfo=timezone.utc).timestamp()) if t else 0
 
 
+def latest_bet_ts_by_account() -> Dict[str, int]:
+    """每个账号最新一条投注贴的发帖时间戳(秒); 没有投注贴的账号不出现。页面上各账号的小红点用。"""
+    ensure_tables()
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT account, MAX(posted_at) AS t FROM tweet_posts WHERE is_bet=1 GROUP BY account")
+        rows = list(cur.fetchall() or [])
+    return {r["account"]: int(r["t"].replace(tzinfo=timezone.utc).timestamp()) for r in rows if r.get("t")}
+
+
 def get_image(post_id: str, idx: int) -> Optional[Dict[str, Any]]:
     ensure_tables()
     with get_db() as conn:

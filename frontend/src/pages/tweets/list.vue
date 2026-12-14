@@ -5,12 +5,12 @@
         <text class="tw-title">投注贴</text>
         <text class="tw-sub">只保留下单与投注建议 · 已译成中文 · 北京时间</text>
       </view>
-      <scroll-view class="tw-acc" scroll-x :show-scrollbar="false">
-        <view class="tw-acc-row">
-          <text class="tw-chip acc" :class="{ on: !account }" @tap="pick('')">全部</text>
-          <text v-for="a in accounts" :key="a" class="tw-chip acc" :class="{ on: account === a }" @tap="pick(a)">@{{ a }}</text>
+      <view class="tw-grid">
+        <view v-for="a in accounts" :key="a" class="tw-cell" :class="{ on: account === a }" @tap="pick(a)">
+          <text class="tw-cell-t">{{ a }}</text>
+          <text v-if="dots[a] && account !== a" class="chip-dot"></text>
         </view>
-      </scroll-view>
+      </view>
     </view>
 
     <scroll-view class="tw-list" scroll-y refresher-enabled :refresher-triggered="refreshing" @refresherrefresh="onRefresh" @scrolltolower="more">
@@ -95,6 +95,7 @@ import { computed, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { requireAuth } from '@/utils/auth'
 import { request, BASE_URL } from '@/utils/http'
+import { markSeen, unseenMap } from '@/utils/tweetSeen'
 
 const items = ref([])
 const accounts = ref([])
@@ -104,6 +105,8 @@ const refreshing = ref(false)
 const done = ref(false)
 const errText = ref('')
 const open = ref({})
+const dots = ref({})          // 账号 -> 有没看过的新帖
+let latest = {}               // 账号 -> 最新投注贴时间戳
 
 const WEEK = ['日', '一', '二', '三', '四', '五', '六']
 const groups = computed(() => {
@@ -143,25 +146,42 @@ async function load(reset) {
     const before = !reset && items.value.length ? items.value[items.value.length - 1].postId : ''
     const r = await request({ url: '/api/tweets', data: { account: account.value, limit: 20, before, all: 0 }, timeout: 30000 })
     accounts.value = r.accounts || []
+    if (!account.value) account.value = r.account || ''
     const got = r.items || []
     items.value = reset ? got : [...items.value, ...got]
     done.value = got.length < 20
+    if (reset && got.length) markSeen(account.value, Math.max(latest[account.value] || 0, got[0].ts || 0))   // 看过这个账号的最新帖, 它的红点就灭
+    dots.value = unseenMap(latest)
   } catch (e) {
     errText.value = '加载失败,稍后再试'
   } finally {
     loading.value = false
   }
 }
+async function loadLatest() {
+  try {
+    const r = await request({ url: '/api/tweets/latest', timeout: 10000 })
+    latest = r?.accounts || {}
+    dots.value = unseenMap(latest)
+  } catch (e) { /* 红点拿不到就不显示 */ }
+}
 function pick(a) { account.value = a; done.value = false; load(true) }
 function more() { load(false) }
 async function onRefresh() {
   refreshing.value = true
   done.value = false
+  await loadLatest()
   await load(true)
   refreshing.value = false
 }
 
-onLoad(() => { if (requireAuth()) load(true) })
+onLoad(async () => {
+  if (!requireAuth()) return
+  await loadLatest()
+  const first = Object.keys(latest).find((a) => dots.value[a])   // 有新帖的账号优先打开, 没有就默认第一个账号
+  if (first) account.value = first
+  load(true)
+})
 </script>
 
 <style lang="scss" scoped>
@@ -171,11 +191,11 @@ onLoad(() => { if (requireAuth()) load(true) })
 .tw-title-row { display: flex; align-items: baseline; gap: 14rpx; }
 .tw-sub { font-size: 20rpx; color: #94a3b8; }
 .tw-name-row { display: flex; align-items: center; gap: 10rpx; }
+.tw-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10rpx; margin-top: 12rpx; }
+.tw-cell { position: relative; display: flex; align-items: center; justify-content: center; height: 62rpx; padding: 0 12rpx; border-radius: 6rpx; background: #f1f5f9; border: 1rpx solid transparent; &.on { background: #f0fdfa; border-color: #5eead4; } }
+.tw-cell-t { font-size: 24rpx; color: #475569; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; .on > & { color: #0f766e; font-weight: 700; } }
+.chip-dot { position: absolute; top: 8rpx; right: 10rpx; width: 12rpx; height: 12rpx; border-radius: 50%; background: #ef4444; }
 .tw-tag { font-size: 18rpx; padding: 0 10rpx; border-radius: 6rpx; color: #0f766e; background: #f0fdfa; border: 1rpx solid #99f6e4; &.slip { color: #fff; background: #0d9488; border-color: #0d9488; } }
-.tw-acc { white-space: nowrap; margin-top: 10rpx; }
-.tw-acc-row { display: inline-flex; gap: 10rpx; }
-.tw-chip.acc { font-size: 24rpx; font-weight: 600; padding: 8rpx 22rpx; }
-.tw-chip { font-size: 22rpx; color: #475569; padding: 6rpx 18rpx; border-radius: 6rpx; background: #f1f5f9; border: 1rpx solid transparent; &.on { color: #0f766e; background: #f0fdfa; border-color: #5eead4; font-weight: 600; } }
 .tw-list { flex: 1; min-height: 0; }
 .tw-inner { padding: 8rpx 24rpx 60rpx; }
 .tw-state { text-align: center; color: #94a3b8; font-size: 24rpx; padding: 60rpx 0; &.small { padding: 24rpx 0 8rpx; font-size: 22rpx; } }
