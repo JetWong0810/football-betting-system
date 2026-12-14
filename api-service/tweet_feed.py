@@ -571,6 +571,13 @@ def tick() -> None:
     r = translate_pending()
     if r["translated"] or r["failed"] or r["by_rule"]:
         logger.info("推特处理: 模型 %s 条, 规则 %s 条, 失败 %s 条", r["translated"], r["by_rule"], r["failed"])
+    try:
+        import tweet_picks
+        pr = tweet_picks.process()                                # 推荐项: 抽取 -> 对比赛 -> 赛后判定
+        if any(v for d in pr.values() if isinstance(d, dict) for v in d.values()):
+            logger.info("推特推荐项: %s", pr)
+    except Exception:  # noqa: BLE001
+        logger.exception("推特推荐项处理异常")
 
 
 def _loop() -> None:
@@ -629,6 +636,12 @@ def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[
         cur = conn.cursor()
         cur.execute(sql, tuple(args))
         rows = list(cur.fetchall() or [])
+    try:
+        import tweet_picks
+        picks = tweet_picks.picks_for([r["post_id"] for r in rows])
+    except Exception:  # noqa: BLE001
+        logger.exception("推荐项读取失败")
+        picks = {}
     out = []
     for r in rows:
         try:
@@ -638,7 +651,8 @@ def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[
         out.append({"postId": r["post_id"], "account": r["account"], "postedAt": (r["posted_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M"),
                     "ts": int(r["posted_at"].replace(tzinfo=timezone.utc).timestamp()), "textOrig": r["text_orig"], "textZh": r["text_zh"],
                     "images": [{"idx": i, **_img_item(imgs[i] if i < len(imgs) else None, r["account"])} for i in range(int(r["image_n"] or 0))],
-                    "translated": bool(r["translated_at"]), "url": f"https://x.com/{r['account']}/status/{r['post_id']}"})
+                    "translated": bool(r["translated_at"]), "url": f"https://x.com/{r['account']}/status/{r['post_id']}",
+                    "picks": picks.get(r["post_id"], [])})
     return out
 
 

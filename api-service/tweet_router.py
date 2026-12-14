@@ -22,6 +22,15 @@ def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] 
     return {"accounts": accts, "account": account or "", "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if account else []}
 
 
+@router.get("/summary")
+def summary(account: Optional[str] = None, user_id: int = Depends(require_auth)):
+    import tweet_picks
+    import tweet_feed
+    if account and account not in tweet_feed.accounts():
+        raise HTTPException(status_code=400, detail="account 无效")
+    return tweet_picks.summary(account or None)
+
+
 @router.get("/latest")
 def latest(user_id: int = Depends(require_auth)):
     import tweet_feed

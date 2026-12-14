@@ -11,6 +11,12 @@
           <text v-if="dots[a] && account !== a" class="chip-dot"></text>
         </view>
       </view>
+      <view v-if="sum && sum.decided" class="tw-sum">
+        <view class="tw-sum-cell"><text class="tw-sum-v" :class="rateCls">{{ sum.rate === null ? '-' : sum.rate + '%' }}</text><text class="tw-sum-k">命中率</text></view>
+        <view class="tw-sum-cell"><text class="tw-sum-v">{{ sum.hit }}/{{ sum.hit + sum.miss }}</text><text class="tw-sum-k">命中/判定</text></view>
+        <view class="tw-sum-cell"><text class="tw-sum-v" :class="sum.profit >= 0 ? 'up' : 'down'">{{ (sum.profit >= 0 ? '+' : '') + sum.profit }}</text><text class="tw-sum-k">每注{{ sum.stake }}盈亏</text></view>
+      </view>
+      <text v-if="sum && sum.decided" class="tw-sum-note">只统计赛前发布、已出赛果的推荐;没写赔率的按 0.9 水位计;走水不计入命中率</text>
     </view>
 
     <scroll-view class="tw-list" scroll-y refresher-enabled :refresher-triggered="refreshing" @refresherrefresh="onRefresh" @scrolltolower="more">
@@ -76,6 +82,17 @@
               <text v-else-if="im.zh" class="tw-cap" user-select>{{ im.zh }}</text>
             </view>
 
+            <view v-if="p.picks && p.picks.length" class="pk-box">
+              <view v-for="(k, i) in p.picks" :key="i" class="pk-row">
+                <view class="pk-main">
+                  <text class="pk-match">{{ k.match }}</text>
+                  <text class="pk-text">{{ k.text }}<text v-if="k.odds" class="pk-odds"> @{{ k.odds }}</text></text>
+                  <text v-if="k.score && resDone(k.state)" class="pk-score">比分 {{ k.score }}</text>
+                </view>
+                <text class="pk-chip" :class="'st-' + k.state">{{ k.stateZh }}</text>
+              </view>
+            </view>
+
             <view v-if="p.textOrig && p.textOrig !== p.textZh" class="tw-orig-bar" @tap="toggle(p.postId)">
               <text class="tw-orig-t">{{ open[p.postId] ? '收起原文' : '看原文' }}</text>
             </view>
@@ -105,6 +122,7 @@ const refreshing = ref(false)
 const done = ref(false)
 const errText = ref('')
 const open = ref({})
+const sum = ref(null)
 const dots = ref({})          // 账号 -> 有没看过的新帖
 let latest = {}               // 账号 -> 最新投注贴时间戳
 
@@ -123,6 +141,8 @@ const groups = computed(() => {
   })
 })
 
+const resDone = (st) => ['hit', 'hhit', 'push', 'hmiss', 'miss'].includes(st)
+const rateCls = computed(() => { const r = sum.value && sum.value.rate; return r === null || r === undefined ? '' : r >= 50 ? 'up' : 'down' })
 const hasSlip = (p) => (p.images || []).some((im) => im.slip)
 const stClass = (st) => (st === '已赢' ? 'win' : st === '未中' ? 'lose' : st === '待开赛' ? 'wait' : 'unk')
 const initial = (a) => String(a || '?').slice(0, 1).toUpperCase()
@@ -152,11 +172,16 @@ async function load(reset) {
     done.value = got.length < 20
     if (reset && got.length) markSeen(account.value, Math.max(latest[account.value] || 0, got[0].ts || 0))   // 看过这个账号的最新帖, 它的红点就灭
     dots.value = unseenMap(latest)
+    if (reset) loadSummary()
   } catch (e) {
     errText.value = '加载失败,稍后再试'
   } finally {
     loading.value = false
   }
+}
+async function loadSummary() {
+  sum.value = null
+  try { sum.value = await request({ url: '/api/tweets/summary', data: { account: account.value }, timeout: 15000 }) } catch (e) { /* 统计拿不到就不显示 */ }
 }
 async function loadLatest() {
   try {
@@ -236,6 +261,24 @@ onLoad(async () => {
 .slip-k { font-size: 20rpx; color: #94a3b8; }
 .slip-v { font-size: 25rpx; font-weight: 700; color: #0f172a; margin-top: 2rpx; }
 .slip-note { display: block; padding: 0 16rpx 12rpx; font-size: 19rpx; color: #94a3b8; text-align: center; }
+.tw-sum { display: flex; margin-top: 12rpx; padding: 12rpx 0; background: #f8fafc; border-radius: 6rpx; }
+.tw-sum-cell { flex: 1; display: flex; flex-direction: column; align-items: center; }
+.tw-sum-v { font-size: 30rpx; font-weight: 700; color: #0f172a; &.up { color: #dc2626; } &.down { color: #16a34a; } }
+.tw-sum-k { font-size: 19rpx; color: #94a3b8; margin-top: 2rpx; }
+.tw-sum-note { display: block; margin-top: 6rpx; font-size: 18rpx; color: #94a3b8; }
+.pk-box { margin-top: 14rpx; border-top: 1rpx dashed #e2e8f0; }
+.pk-row { display: flex; align-items: center; gap: 12rpx; padding: 12rpx 0; border-bottom: 1rpx solid #f1f5f9; &:last-child { border-bottom: none; } }
+.pk-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pk-match { font-size: 22rpx; color: #64748b; }
+.pk-text { font-size: 27rpx; font-weight: 700; color: #0f172a; margin-top: 2rpx; }
+.pk-odds { font-size: 22rpx; font-weight: 600; color: #b45309; }
+.pk-score { font-size: 21rpx; color: #64748b; margin-top: 2rpx; }
+.pk-chip { flex-shrink: 0; font-size: 21rpx; font-weight: 700; padding: 4rpx 14rpx; border-radius: 6rpx; color: #64748b; background: #f1f5f9;
+  &.st-hit, &.st-hhit { color: #dc2626; background: #fee2e2; }
+  &.st-miss, &.st-hmiss { color: #16a34a; background: #dcfce7; }
+  &.st-push { color: #475569; background: #e2e8f0; }
+  &.st-pending { color: #b45309; background: #fffbeb; border: 1rpx solid #fde68a; }
+}
 .tw-orig-bar { margin-top: 12rpx; }
 .tw-orig-t { font-size: 21rpx; color: #64748b; }
 .tw-orig { display: block; margin-top: 8rpx; padding: 10rpx 14rpx; font-size: 22rpx; color: #64748b; line-height: 1.5; background: #f8fafc; border-radius: 6rpx; white-space: pre-wrap; word-break: break-word; }
