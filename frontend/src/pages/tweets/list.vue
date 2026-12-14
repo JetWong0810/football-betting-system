@@ -1,24 +1,23 @@
 <template>
   <view class="tw-page">
     <view class="tw-top">
-      <text class="tw-title">投注贴</text>
-      <text class="tw-sub">近 30 天 · 每小时更新 · 已译成中文 · 所有时间均为北京时间</text>
-      <scroll-view class="tw-acc" scroll-x>
+      <view class="tw-title-row">
+        <text class="tw-title">投注贴</text>
+        <text class="tw-sub">只保留下单与投注建议 · 已译成中文 · 北京时间</text>
+      </view>
+      <scroll-view class="tw-acc" scroll-x :show-scrollbar="false">
         <view class="tw-acc-row">
+          <text class="tw-chip acc" :class="{ on: !account }" @tap="pick('')">全部</text>
           <text v-for="a in accounts" :key="a" class="tw-chip acc" :class="{ on: account === a }" @tap="pick(a)">@{{ a }}</text>
         </view>
       </scroll-view>
-      <view class="tw-mode">
-        <text class="tw-chip" :class="{ on: !showAll }" @tap="setMode(false)">只看投注/下单</text>
-        <text class="tw-chip" :class="{ on: showAll }" @tap="setMode(true)">全部帖子</text>
-      </view>
     </view>
 
     <scroll-view class="tw-list" scroll-y refresher-enabled :refresher-triggered="refreshing" @refresherrefresh="onRefresh" @scrolltolower="more">
       <view class="tw-inner">
         <view v-if="loading && !items.length" class="tw-state">加载中…</view>
         <view v-else-if="errText" class="tw-state">{{ errText }}</view>
-        <view v-else-if="!items.length" class="tw-state">没有符合条件的帖子。抓取每小时进行,新账号首次补抓需要十几分钟;也可以切到「全部帖子」看看</view>
+        <view v-else-if="!items.length" class="tw-state">暂时没有投注帖。抓取每小时进行,新账号首次补抓需要十几分钟</view>
 
         <view v-for="g in groups" :key="g.day">
           <view class="tw-day"><text class="tw-day-t">{{ g.label }}</text><view class="tw-day-line"></view></view>
@@ -26,7 +25,10 @@
             <view class="tw-head">
               <view class="tw-avatar"><text>{{ initial(p.account) }}</text></view>
               <view class="tw-who">
-                <text class="tw-name">@{{ p.account }}</text>
+                <view class="tw-name-row">
+                  <text class="tw-name">@{{ p.account }}</text>
+                  <text class="tw-tag" :class="{ slip: hasSlip(p) }">{{ hasSlip(p) ? '投注单' : '推荐' }}</text>
+                </view>
                 <text class="tw-time">{{ p.postedAt.slice(6) }} · {{ ago(p.ts) }}</text>
               </view>
               <text class="tw-link" @tap="copyLink(p)">复制链接</text>
@@ -40,7 +42,6 @@
                 <image v-for="im in p.images" :key="im.idx" class="tw-pic" :src="imgUrl(p, im)" mode="heightFix" @tap="preview(p, im)" />
               </view>
             </scroll-view>
-            <text v-if="p.images.length > 1" class="tw-imgs-tip">共 {{ p.images.length }} 张图,左右滑动查看,点图看大图</text>
             <view v-for="im in p.images" :key="'c' + im.idx">
               <view v-if="im.slip" class="slip">
                 <view class="slip-head">
@@ -83,7 +84,7 @@
         </view>
 
         <view v-if="items.length" class="tw-state small">{{ done ? '已到最早的帖子' : (loading ? '加载中…' : '上滑加载更多') }}</view>
-        <view class="tw-foot">投注单截图是账号自己发布的图片,无法验证真假,内容只作参考,不构成推荐。</view>
+        <view class="tw-foot">内容来自账号自己发布的帖子与图片,无法验证真假,仅供参考。</view>
       </view>
     </scroll-view>
   </view>
@@ -103,7 +104,6 @@ const refreshing = ref(false)
 const done = ref(false)
 const errText = ref('')
 const open = ref({})
-const showAll = ref(false)
 
 const WEEK = ['日', '一', '二', '三', '四', '五', '六']
 const groups = computed(() => {
@@ -120,6 +120,7 @@ const groups = computed(() => {
   })
 })
 
+const hasSlip = (p) => (p.images || []).some((im) => im.slip)
 const stClass = (st) => (st === '已赢' ? 'win' : st === '未中' ? 'lose' : st === '待开赛' ? 'wait' : 'unk')
 const initial = (a) => String(a || '?').slice(0, 1).toUpperCase()
 function ago(ts) {
@@ -140,9 +141,8 @@ async function load(reset) {
   errText.value = ''
   try {
     const before = !reset && items.value.length ? items.value[items.value.length - 1].postId : ''
-    const r = await request({ url: '/api/tweets', data: { account: account.value, limit: 20, before, all: showAll.value ? 1 : 0 }, timeout: 30000 })
+    const r = await request({ url: '/api/tweets', data: { account: account.value, limit: 20, before, all: 0 }, timeout: 30000 })
     accounts.value = r.accounts || []
-    if (!account.value) account.value = r.account || ''
     const got = r.items || []
     items.value = reset ? got : [...items.value, ...got]
     done.value = got.length < 20
@@ -152,7 +152,6 @@ async function load(reset) {
     loading.value = false
   }
 }
-function setMode(v) { if (showAll.value === v) return; showAll.value = v; done.value = false; load(true) }
 function pick(a) { account.value = a; done.value = false; load(true) }
 function more() { load(false) }
 async function onRefresh() {
@@ -168,9 +167,11 @@ onLoad(() => { if (requireAuth()) load(true) })
 <style lang="scss" scoped>
 .tw-page { display: flex; flex-direction: column; height: calc(100vh - var(--window-top, 0px) - var(--window-bottom, 0px)); background: #f0fdf9; }
 .tw-top { flex-shrink: 0; background: #fff; border-bottom: 1rpx solid #e2e8f0; padding: 16rpx 24rpx 14rpx; }
-.tw-title { display: block; font-size: 32rpx; font-weight: 700; color: #0f172a; }
-.tw-sub { display: block; font-size: 21rpx; color: #64748b; margin-top: 4rpx; }
-.tw-mode { display: flex; gap: 10rpx; margin-top: 10rpx; }
+.tw-title { font-size: 32rpx; font-weight: 700; color: #0f172a; }
+.tw-title-row { display: flex; align-items: baseline; gap: 14rpx; }
+.tw-sub { font-size: 20rpx; color: #94a3b8; }
+.tw-name-row { display: flex; align-items: center; gap: 10rpx; }
+.tw-tag { font-size: 18rpx; padding: 0 10rpx; border-radius: 6rpx; color: #0f766e; background: #f0fdfa; border: 1rpx solid #99f6e4; &.slip { color: #fff; background: #0d9488; border-color: #0d9488; } }
 .tw-acc { white-space: nowrap; margin-top: 10rpx; }
 .tw-acc-row { display: inline-flex; gap: 10rpx; }
 .tw-chip.acc { font-size: 24rpx; font-weight: 600; padding: 8rpx 22rpx; }
@@ -192,7 +193,6 @@ onLoad(() => { if (requireAuth()) load(true) })
 .tw-imgs { margin-top: 14rpx; white-space: nowrap; }
 .tw-imgs-row { display: inline-flex; gap: 10rpx; align-items: flex-start; }
 .tw-pic { height: 320rpx; flex-shrink: 0; border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #f8fafc; }
-.tw-imgs-tip { display: block; margin-top: 6rpx; font-size: 19rpx; color: #94a3b8; }
 .tw-cap { display: block; margin-top: 10rpx; padding: 10rpx 14rpx; font-size: 24rpx; line-height: 1.55; color: #134e4a; background: #f0fdfa; border-radius: 6rpx; word-break: break-word; }
 .slip { margin-top: 14rpx; border: 1rpx solid #99f6e4; border-radius: 6rpx; background: #fff; overflow: hidden; }
 .slip-head { display: flex; align-items: center; gap: 12rpx; padding: 12rpx 16rpx; background: #f0fdfa; border-bottom: 1rpx solid #ccfbf1; }

@@ -29,7 +29,7 @@ from database import get_db
 logger = logging.getLogger(__name__)
 
 MIRRORS = [m.strip() for m in os.getenv("TWEET_MIRRORS", "http://nitter:8080,teapawt.org,nitter.cf,teapawt.net").split(",") if m.strip()]
-BACKFILL_DAYS = int(os.getenv("TWEET_BACKFILL_DAYS", "30"))      # 首次只补抓最近一个月
+BACKFILL_DAYS = int(os.getenv("TWEET_BACKFILL_DAYS", "3"))       # 新账号首次只补抓最近 3 天
 FETCH_INTERVAL_SEC = int(os.getenv("TWEET_FETCH_INTERVAL_SEC", "3600"))   # 抓新帖的间隔, 默认每小时
 TICK_SEC = 600                                                   # 调度器每 10 分钟醒一次: 到点没抓过就抓, 有没翻译完的就接着翻
 MAX_PAGES = 15
@@ -273,16 +273,16 @@ SYSTEM = """你是足球博彩内容的翻译。输入是一个推特帖子的�
 4. 非投注单图片 slip 填 null,zh 用一句话客观描述图片里的文字和内容(比分截图要写出球队和比分)。
 5. 常用词: Üst=大(球), Alt=小(球), Toplam Gol=总进球, Karşılıklı Gol=双方进球, Maç Sonucu=胜平负, Kart Puanı=牌分, Kupon=投注单, Kupon Tutarı=投注额, Toplam Oran=总赔率, Maks. Kazanç=最高可赢, Kazandı=已赢, Bugün=今天, Yurt dışı bilgi maçı=境外消息场, iddaa=土耳其体育博彩, tercih=选择。
 6. images 数组长度必须等于图片数量(没有图片就是空数组)。
-7. is_bet: 只有帖子(正文或图片)展示了一张足球投注单/出票截图,或者给出了明确的"下单"(选定了具体几场比赛加玩法选项,并有金额/倍数/赔率,例如稳串、博串、单关推荐图"002让胜+009让胜 金额1000")时为 true。下面这些一律为 false:对一整期所有场次逐场预测的"扫盘/模型预测表/逐场分析"(哪怕图上有推荐方向),复盘/战报/晒战绩总结,闲聊感叹,拉人进群/Telegram 引流,广告,互动抽奖,非足球的彩票号码(3D/排列三/双色球/快乐8)。拿不准时为 false。"""
+7. is_bet(只保留"有投注内容"的帖子): 满足任一条为 true: (a) 帖子(正文或图片)展示了足球投注单/出票截图; (b) 给出了明确的"下单"(选定具体比赛加玩法选项,并有金额/倍数/赔率,如稳串、博串、单关推荐图); (c) 给出了明确的投注建议/预测推荐: 点名具体比赛(或具体几场)并给出玩法和选项(如"某队让胜""大2.5""比分2-1""双方进球"),哪怕没有金额和赔率。下面这些一律为 false: 复盘/战报/晒战绩总结(只说中了几场、赢了多少、没有新的推荐),闲聊感叹,拉人进群/Telegram/WhatsApp 引流,广告,互动抽奖,泛泛的"今天看好某联赛"而没有具体比赛和选项,非足球(篮球等)的内容,非足球的彩票号码(3D/排列三/双色球/快乐8)。拿不准时为 false。"""
 
 
 _DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 # 各账号投注单票面时间所在时区(UTC 偏移小时); 没列出的按北京时间(+8)处理。土耳其全年 UTC+3
-SLIP_TZ = {"futbolapexx": 3}
+SLIP_TZ = {"futbolapexx": 3, "bektastahmin": 3, "forumcubabaa": 3, "dark_analiz": 3, "frtotti1111": 3}
 
 
 def slip_tz(account: str) -> int:
-    return SLIP_TZ.get(account, 8)
+    return SLIP_TZ.get(account.lower(), 8)
 
 
 _LOTTERY_RE = re.compile(r"玄学号码|(排列三|排列五|3D|快乐8|双色球|大乐透|福彩3D|七星彩|七乐彩)\S{0,6}(预测|号码)")
@@ -295,6 +295,17 @@ _SCAN_RE = re.compile(r"足球扫盘|本期逐场分析|每场100万次模拟|�
 def rule_not_bet(text: str) -> bool:
     """明确不是下单的内容: 阿闯的"扫盘"(整期逐场预测表)和"上期复盘"。用来覆盖模型的判断(模型可能把图上的推荐方向当成下单)。"""
     return bool(_SCAN_RE.search(text or ""))
+
+
+_PROMO_RE = re.compile(r"t\.me/|telegram|whatsapp|wa\.me/", re.I)
+
+
+def rule_is_promo(text: str, n_images: int) -> bool:
+    """没有图片、去掉链接和 @ 之后很短、又带 Telegram/WhatsApp 链接的帖子 = 纯引流, 不调模型直接判否。"""
+    if n_images or not _PROMO_RE.search(text or ""):
+        return False
+    core = re.sub(r"https?://\S+|t\.me/\S+|@\w+|\s+", "", text or "")
+    return len(core) < 60 and not re.search(r"\d", core)       # 带数字(赔率/比分/盘口)的短帖可能是真推荐, 交给模型
 
 
 def rule_is_bet(text: str) -> Optional[bool]:
@@ -458,6 +469,10 @@ def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
     for r in todo:
         text = r["text_orig"] or ""
         urls = json.loads(r["image_urls"]) if r.get("image_urls") else []
+        if rule_is_promo(text, len(urls)):                                   # 纯引流帖: 不用模型
+            _save_translation(r, [], {"text_zh": "", "is_bet": False, "images": []})
+            res["by_rule"] += 1
+            continue
         if not urls and is_chinese(text) and rule_is_bet(text) is False:     # 规则判否: 正文原样, 不用模型
             _save_translation(r, [], {"text_zh": text, "is_bet": False, "images": []})
             res["by_rule"] += 1
@@ -541,8 +556,13 @@ def tick() -> None:
         _state["last_run"] = _last_run_from_db()
     run_due = due(now, _state["last_run"])
     any_ok = False
+    new_backfilled = 0
     for a in accounts():
-        if run_due or not _backfilled(a):                         # 新加的账号不用等到明天, 马上补抓一个月
+        fresh = not run_due and not _backfilled(a)
+        if fresh and new_backfilled >= 1:                         # 一次一个新账号补抓, 多个新账号分到后面的 tick, 避免同时打一串请求
+            continue
+        if run_due or fresh:                                      # 新加的账号不用等到明天, 马上补抓最近几天(BACKFILL_DAYS)
+            new_backfilled += 1 if fresh else 0
             r = run_once(a)
             any_ok = any_ok or r["ok"]
             logger.info("推特 %s(%s): 取到 %s 条, 新增 %s", a, r["mode"], r["fetched"], r["new"])

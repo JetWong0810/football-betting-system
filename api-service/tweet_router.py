@@ -17,9 +17,9 @@ def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] 
     if before and not before.isdigit():
         raise HTTPException(status_code=400, detail="before 无效")
     accts = tweet_feed.accounts()
-    if not account or account not in accts:
-        account = accts[0] if accts else None             # 不把所有账号混在一条流里: 没指定就取第一个账号
-    return {"accounts": accts, "account": account, "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if account else []}
+    if account not in accts:
+        account = None                                    # 没指定(或不认识)就是全部账号混在一条信息流里
+    return {"accounts": accts, "account": account or "", "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if accts else []}
 
 
 @router.get("/latest")
