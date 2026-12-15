@@ -52,7 +52,7 @@ def bet_result(body: BetResult, user_id: int = Depends(require_auth)):
     import tweet_rank
     if not body.postId.isdigit() or not body.betKey or len(body.betKey) > 80:
         raise HTTPException(status_code=400, detail="参数无效")
-    if body.result is not None and body.result not in tweet_rank.RESULTS:
+    if body.result is not None and body.result not in tweet_rank.VALID_MANUAL:
         raise HTTPException(status_code=400, detail="result 无效")
     if not tweet_rank.set_bet_manual(body.postId, body.betKey, body.result):
         raise HTTPException(status_code=404, detail="帖子不存在")

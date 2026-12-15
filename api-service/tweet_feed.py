@@ -95,7 +95,7 @@ def ensure_tables() -> None:
     _ready = True
 
 
-MANUAL_RESULTS = ("hit", "hhit", "push", "hmiss", "miss")
+MANUAL_RESULTS = ("hit", "hhit", "push", "hmiss", "miss", "void")    # void=作废: 不参与统计
 
 
 def set_manual_result(post_id: str, result: Optional[str]) -> bool:

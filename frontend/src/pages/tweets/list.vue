@@ -151,10 +151,10 @@ const groups = computed(() => {
 })
 
 const goRank = () => uni.navigateTo({ url: '/pages/tweets/rank' })
-const RES_ZH = { hit: '赢', hhit: '赢半', push: '和', hmiss: '输半', miss: '输' }
-const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss']
+const RES_ZH = { hit: '赢', hhit: '赢半', push: '和', hmiss: '输半', miss: '输', void: '作废' }
+const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss', 'void']
 function settle(p) {
-  const list = ['赢', '赢半', '和', '输半', '输']
+  const list = ['赢', '赢半', '和', '输半', '输', '作废(不参与统计)']
   if (p.manualResult) list.push('取消手动判定')
   uni.showActionSheet({
     itemList: list,
@@ -317,6 +317,7 @@ onLoad(async () => {
   &.st-hit, &.st-hhit { color: #dc2626; background: #fee2e2; }
   &.st-miss, &.st-hmiss { color: #16a34a; background: #dcfce7; }
   &.st-push { color: #475569; background: #e2e8f0; }
+  &.st-void { color: #94a3b8; background: #f1f5f9; text-decoration: line-through; }
   &.st-pending { color: #b45309; background: #fffbeb; border: 1rpx solid #fde68a; }
 }
 .tw-orig-bar { margin-top: 12rpx; }

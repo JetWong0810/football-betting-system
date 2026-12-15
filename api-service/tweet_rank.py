@@ -29,9 +29,10 @@ DDL = """CREATE TABLE IF NOT EXISTS tweet_bet_manual (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
 _ready = False
 RESULTS = ("hit", "hhit", "push", "hmiss", "miss")
+VALID_MANUAL = RESULTS + ("void",)       # void=作废: 手动作废的投注不参与任何统计
 WIN, LOSS = ("hit", "hhit"), ("miss", "hmiss")
 DEFAULT_ODDS = 1.9            # 没写赔率按 0.9 水位
-_ZH = {"hit": "赢", "hhit": "赢半", "push": "和", "hmiss": "输半", "miss": "输", "pending": "待结果", "manual": "待结算", "late": "赛后发布", "void": "无效"}
+_ZH = {"hit": "赢", "hhit": "赢半", "push": "和", "hmiss": "输半", "miss": "输", "pending": "待结果", "manual": "待结算", "late": "赛后发布", "void": "作废"}
 
 
 def ensure_tables() -> None:
@@ -48,7 +49,7 @@ def ensure_tables() -> None:
 def set_bet_manual(post_id: str, bet_key: str, result: Optional[str]) -> bool:
     """榜单里对单次投注手动结算; bet_key=='POST' 表示整条帖子(与卡片上的结算同一个)。result 为 None 取消。帖子不存在返回 False。"""
     ensure_tables()
-    if result is not None and result not in RESULTS:
+    if result is not None and result not in VALID_MANUAL:
         raise ValueError("result 无效")
     if bet_key == "POST":
         import tweet_feed
@@ -90,6 +91,8 @@ def _slip_info(image_zh: Optional[str]) -> Tuple[int, Optional[float]]:
 
 
 def _leg_state(p: Dict[str, Any]) -> str:
+    if p["status"] == "unsupported" and p["pre_match"] == 0:           # 判不了的玩法, 但对上了比赛, 发帖时已开赛 => 赛后发布
+        return "late"
     if p["status"] in ("unsupported", "unmatched"):
         return "manual"
     if p["status"] == "new":
@@ -170,7 +173,7 @@ def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
     desc = (p.get("play_desc") or "").strip()
     sig = (_match_key(p), p["market"], p["scope"], p["period"], p["side"], line) if p["status"] != "unsupported" else (_match_key(p), "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))   # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
     return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _num(p["odds"]),
-            "score": sc, "state": st, "stateZh": _ZH.get(st, st), "sport": p["sport"], "ko": p["kickoff"], "sig": sig}
+            "score": sc, "state": st, "stateZh": ("比赛无效" if st == "void" else _ZH.get(st, st)), "sport": p["sport"], "ko": p["kickoff"], "sig": sig}
 
 
 def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -180,7 +183,9 @@ def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
     def finish(post: Dict[str, Any], key: str, legs: List[Dict[str, Any]], slip_odds: Optional[float], manual: Optional[str], source: str) -> None:
         kos = [l["ko"] for l in legs if l.get("ko")]
         ts = max(kos) if kos else post["posted_at"]
-        if manual:
+        if manual == "void":
+            state, mult = "void", 0.0                                  # 手动作废: 不参与统计
+        elif manual:
             state, mult = manual, _multiplier(manual, slip_odds if len(legs) > 1 else (legs[0]["odds"] if legs else None))
             if slip_odds and manual == "hit" and len(legs) > 1:
                 mult = slip_odds

@@ -33,7 +33,7 @@
         <view v-else-if="errText" class="ac-state">{{ errText }}</view>
         <view v-else-if="!bets.length" class="ac-state">这个范围内还没有投注</view>
 
-        <view v-for="b in bets" :key="b.postId + b.betKey" class="ac-card" :class="{ warn: b.state === 'manual', gone: b.deleted }">
+        <view v-for="b in bets" :key="b.postId + b.betKey" class="ac-card" :class="{ warn: b.state === 'manual', gone: b.deleted, void: b.state === 'void' }">
           <view class="ac-row1">
             <text class="ac-time">{{ b.time }}</text>
             <text v-if="b.legs.length > 1" class="ac-tag">串关</text>
@@ -52,7 +52,7 @@
             <text class="ac-btn" :class="{ pri: b.state === 'manual' }" @tap="settle(b)">{{ b.state === 'manual' ? '手动结算' : '结算' }}</text>
           </view>
         </view>
-        <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。被作者删除的帖子照常保留、计入统计并标"已删除";同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定。</view>
+        <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。被作者删除的帖子照常保留、计入统计并标"已删除";同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定;作废的投注不参与任何统计。</view>
       </view>
     </scroll-view>
   </view>
@@ -77,6 +77,7 @@ const SEQ = { W: '赢', L: '输', P: '和' }
 const RANGES = [{ d: 7, n: '7天' }, { d: 30, n: '30天' }, { d: 0, n: '全部' }]
 const SPORTS = [{ s: '', n: '全部' }, { s: 'football', n: '足球' }, { s: 'basketball', n: '篮球' }]
 const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss']
+const PICK_KEYS = [...RES_KEYS, 'void']
 
 const tier = (r) => (r === null || r === undefined ? { c: '#94a3b8' } : r >= 65 ? { c: '#dc2626' } : r >= 50 ? { c: '#d97706' } : { c: '#16a34a' })
 const curText = (c) => (c ? (c.type === 'W' ? '连赢 ' : '连输 ') + c.len : '-')
@@ -102,12 +103,12 @@ function setSport(s) { if (sport.value !== s) { sport.value = s; load() } }
 async function onRefresh() { refreshing.value = true; await load(); refreshing.value = false }
 
 function settle(b) {
-  const list = ['赢', '赢半', '和', '输半', '输']
+  const list = ['赢', '赢半', '和', '输半', '输', '作废(不参与统计)']
   if (b.source !== 'auto') list.push('取消手动判定')
   uni.showActionSheet({
     itemList: list,
     success: async ({ tapIndex }) => {
-      const result = tapIndex < RES_KEYS.length ? RES_KEYS[tapIndex] : null
+      const result = tapIndex < PICK_KEYS.length ? PICK_KEYS[tapIndex] : null
       try {
         await request({ url: '/api/tweets/bet-result', method: 'POST', data: { postId: b.postId, betKey: b.betKey, result }, timeout: 15000 })
         uni.showToast({ title: result ? '已判定' : '已取消', icon: 'none' })
@@ -146,6 +147,7 @@ onLoad((q) => {
 .ac-list { flex: 1; min-height: 0; }
 .ac-inner { padding: 14rpx 24rpx 60rpx; }
 .ac-state { text-align: center; color: #94a3b8; font-size: 24rpx; padding: 60rpx 0; }
+.ac-card.void { opacity: 0.6; }
 .ac-card.gone { border-color: #fecaca; background: #fffafa; }
 .ac-card { background: #fff; border: 1rpx solid #e2e8f0; border-radius: 6rpx; padding: 18rpx 22rpx 14rpx; margin-bottom: 14rpx; &.warn { border-color: #fde68a; background: #fffdf5; } }
 .ac-row1 { display: flex; align-items: center; gap: 10rpx; }
@@ -156,7 +158,8 @@ onLoad((q) => {
   &.st-miss, &.st-hmiss { color: #16a34a; background: #dcfce7; }
   &.st-push { color: #475569; background: #e2e8f0; }
   &.st-pending { color: #b45309; background: #fffbeb; border: 1rpx solid #fde68a; }
-  &.st-manual { color: #b45309; background: #fef3c7; } }
+  &.st-manual { color: #b45309; background: #fef3c7; }
+  &.st-void { color: #94a3b8; background: #f1f5f9; text-decoration: line-through; } }
 .ac-name { display: block; margin-top: 8rpx; font-size: 28rpx; font-weight: 700; color: #0f172a; }
 .ac-odds { font-size: 23rpx; font-weight: 600; color: #b45309; }
 .ac-leg { display: flex; align-items: center; flex-wrap: wrap; gap: 4rpx 12rpx; margin-top: 8rpx; padding: 8rpx 12rpx; background: #f8fafc; border-radius: 6rpx; }

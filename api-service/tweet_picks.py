@@ -392,7 +392,8 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute("SELECT t.*, p.posted_at FROM tweet_picks t JOIN tweet_posts p ON p.post_id=t.post_id "
-                    "WHERE t.status='new' AND (t.next_check IS NULL OR t.next_check<=UTC_TIMESTAMP()) ORDER BY p.posted_at DESC LIMIT %s", (limit,))
+                    "WHERE (t.status='new' OR (t.status='unsupported' AND t.fixture_id IS NULL AND t.sport IN ('football','basketball') AND t.tries<%s)) "
+                    "AND (t.next_check IS NULL OR t.next_check<=UTC_TIMESTAMP()) ORDER BY p.posted_at DESC LIMIT %s", (MAX_MATCH_TRIES, limit))
         rows = list(cur.fetchall() or [])
     for p in rows:
         try:
@@ -406,7 +407,10 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
                     limited = True
             if limited and not fixtures:                          # 日期超出套餐范围, 查不到: 直接标"没对上比赛", 不反复重试
                 with get_db() as conn:
-                    conn.cursor().execute("UPDATE tweet_picks SET status='unmatched', result='void' WHERE id=%s", (p["id"],))
+                    if p["status"] == "unsupported":              # 判不了的玩法本来就要手动结算, 只是不知道开赛时间, 不再重试
+                        conn.cursor().execute("UPDATE tweet_picks SET tries=%s WHERE id=%s", (MAX_MATCH_TRIES, p["id"]))
+                    else:
+                        conn.cursor().execute("UPDATE tweet_picks SET status='unmatched', result='void' WHERE id=%s", (p["id"],))
                 res["unmatched"] += 1
                 continue
             ranked = _best(p, fixtures)
@@ -429,11 +433,18 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
                 ko = fx["kickoff"]
                 wait = BASK_WAIT_MIN if p["sport"] == "basketball" else FOOT_WAIT_MIN
                 pre = 1 if ko and ko > p["posted_at"] - timedelta(minutes=5) else 0
-                cur.execute("UPDATE tweet_picks SET status='matched', fixture_src=%s, fixture_id=%s, fx_league=%s, fx_home=%s, fx_away=%s, swapped=%s, kickoff=%s, pre_match=%s, next_check=%s WHERE id=%s",
-                            (fx["src"], fx["id"], fx["league"][:80], fx["home"][:80], fx["away"][:80], 1 if swapped else 0, ko, pre, (ko + timedelta(minutes=wait)) if ko else None, p["id"]))
+                if p["status"] == "unsupported":                  # 判不了的玩法: 只记下对上的比赛和开赛时间(用来判断是不是赛后发布), 状态不变
+                    cur.execute("UPDATE tweet_picks SET fixture_src=%s, fixture_id=%s, fx_league=%s, fx_home=%s, fx_away=%s, swapped=%s, kickoff=%s, pre_match=%s WHERE id=%s",
+                                (fx["src"], fx["id"], fx["league"][:80], fx["home"][:80], fx["away"][:80], 1 if swapped else 0, ko, pre, p["id"]))
+                else:
+                    cur.execute("UPDATE tweet_picks SET status='matched', fixture_src=%s, fixture_id=%s, fx_league=%s, fx_home=%s, fx_away=%s, swapped=%s, kickoff=%s, pre_match=%s, next_check=%s WHERE id=%s",
+                                (fx["src"], fx["id"], fx["league"][:80], fx["home"][:80], fx["away"][:80], 1 if swapped else 0, ko, pre, (ko + timedelta(minutes=wait)) if ko else None, p["id"]))
                 res["matched"] += 1
             elif p["tries"] + 1 >= MAX_MATCH_TRIES:
-                cur.execute("UPDATE tweet_picks SET status='unmatched', result='void', tries=tries+1 WHERE id=%s", (p["id"],))
+                if p["status"] == "unsupported":
+                    cur.execute("UPDATE tweet_picks SET tries=tries+1 WHERE id=%s", (p["id"],))
+                else:
+                    cur.execute("UPDATE tweet_picks SET status='unmatched', result='void', tries=tries+1 WHERE id=%s", (p["id"],))
                 res["unmatched"] += 1
             else:
                 cur.execute("UPDATE tweet_picks SET tries=tries+1, next_check=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 3 HOUR) WHERE id=%s", (p["id"],))
@@ -596,7 +607,7 @@ def picks_for(post_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
         supported = p["status"] != "unsupported"
         state = p["result"]
         if p["status"] == "unsupported":
-            state = "unsupported"
+            state = "late" if p["pre_match"] == 0 else "unsupported"
         elif p["status"] == "unmatched":
             state = "unmatched"
         elif p["pre_match"] == 0:
