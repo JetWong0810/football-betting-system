@@ -651,6 +651,13 @@ def tick() -> None:
             logger.info("推特推荐项: %s", pr)
     except Exception:  # noqa: BLE001
         logger.exception("推特推荐项处理异常")
+    try:
+        import tweet_push
+        ps = tweet_push.process()                                 # 新投注帖推送到手机(没配 PUSHPLUS_TOKEN 就跳过)
+        if ps.get("sent") or ps.get("failed"):
+            logger.info("推特推送: %s", ps)
+    except Exception:  # noqa: BLE001
+        logger.exception("推特推送异常")
 
 
 def _loop() -> None:

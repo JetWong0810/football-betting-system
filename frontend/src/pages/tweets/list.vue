@@ -231,10 +231,11 @@ async function onRefresh() {
   refreshing.value = false
 }
 
-onLoad(async () => {
+onLoad(async (q) => {
   if (!requireAuth()) return
   await loadLatest()
-  const first = Object.keys(latest).find((a) => dots.value[a])   // 有新帖的账号优先打开, 没有就默认第一个账号
+  const want = decodeURIComponent((q && q.account) || '')        // 从手机推送点进来: 直接定位到那个账号
+  const first = want || Object.keys(latest).find((a) => dots.value[a])   // 否则有新帖的账号优先打开, 没有就默认第一个账号
   if (first) account.value = first
   load(true)
 })
