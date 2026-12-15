@@ -4,6 +4,7 @@
       <view class="tw-title-row">
         <text class="tw-title">投注贴</text>
         <text class="tw-sub">只保留下单与投注建议 · 已译成中文 · 北京时间</text>
+        <text class="tw-rank-btn" @tap="goRank">排行榜</text>
       </view>
       <view class="tw-grid">
         <view v-for="a in accounts" :key="a" class="tw-cell" :class="{ on: account === a }" @tap="pick(a)">
@@ -149,6 +150,7 @@ const groups = computed(() => {
   })
 })
 
+const goRank = () => uni.navigateTo({ url: '/pages/tweets/rank' })
 const RES_ZH = { hit: '赢', hhit: '赢半', push: '和', hmiss: '输半', miss: '输' }
 const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss']
 function settle(p) {
@@ -243,6 +245,7 @@ onLoad(async () => {
 .tw-top { flex-shrink: 0; background: #fff; border-bottom: 1rpx solid #e2e8f0; padding: 16rpx 24rpx 14rpx; }
 .tw-title { font-size: 32rpx; font-weight: 700; color: #0f172a; }
 .tw-title-row { display: flex; align-items: baseline; gap: 14rpx; }
+.tw-rank-btn { margin-left: auto; font-size: 22rpx; font-weight: 700; color: #fff; background: #0d9488; padding: 6rpx 22rpx; border-radius: 6rpx; flex-shrink: 0; align-self: center; }
 .tw-sub { font-size: 20rpx; color: #94a3b8; }
 .tw-name-row { display: flex; align-items: center; gap: 10rpx; }
 .tw-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10rpx; margin-top: 12rpx; }

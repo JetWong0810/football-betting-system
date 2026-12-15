@@ -1,0 +1,291 @@
+"""推特账号排行榜: 把推荐项合成"投注", 统计命中率、盘路、连输连赢、盈亏。
+
+投注(bet)的口径:
+- 一张投注单里有多场(串关)=一次投注, 全部猜中才算赢; 文字帖里点名的不同比赛各算一次投注。
+- 同一场比赛在同一个帖子里推了几个玩法=一次"且"的投注, 全部猜中才算赢。
+- 手动判定整条帖子(卡片上的"结算")=这条帖子算一次投注, 以手动结果为准; 榜单里也可以对单次投注手动结算(优先于自动判定)。
+- 含系统判不了的玩法(角球、球员数据等)或没对上比赛的投注 => "待结算", 不计入统计, 等手动结算。
+- 赛后发布的不计入。赢半算赢, 输半算输; 走水不计入命中率, 也不打断连赢连输。
+阿闯不参与。
+"""
+from __future__ import annotations
+
+import calendar
+import json
+import math
+import re
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from database import get_db
+from tweet_picks import SKIP_ACCOUNTS, pick_text
+
+DDL = """CREATE TABLE IF NOT EXISTS tweet_bet_manual (
+  post_id VARCHAR(32) NOT NULL,
+  bet_key VARCHAR(80) NOT NULL,
+  result VARCHAR(8) NOT NULL COMMENT 'hit/hhit/push/hmiss/miss',
+  manual_at DATETIME NOT NULL,
+  PRIMARY KEY (post_id, bet_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+_ready = False
+RESULTS = ("hit", "hhit", "push", "hmiss", "miss")
+WIN, LOSS = ("hit", "hhit"), ("miss", "hmiss")
+DEFAULT_ODDS = 1.9            # 没写赔率按 0.9 水位
+_ZH = {"hit": "赢", "hhit": "赢半", "push": "和", "hmiss": "输半", "miss": "输", "pending": "待结果", "manual": "待结算", "late": "赛后发布", "void": "无效"}
+
+
+def ensure_tables() -> None:
+    global _ready
+    if _ready:
+        return
+    import tweet_picks
+    tweet_picks.ensure_tables()
+    with get_db() as conn:
+        conn.cursor().execute(DDL)
+    _ready = True
+
+
+def set_bet_manual(post_id: str, bet_key: str, result: Optional[str]) -> bool:
+    """榜单里对单次投注手动结算; bet_key=='POST' 表示整条帖子(与卡片上的结算同一个)。result 为 None 取消。帖子不存在返回 False。"""
+    ensure_tables()
+    if result is not None and result not in RESULTS:
+        raise ValueError("result 无效")
+    if bet_key == "POST":
+        import tweet_feed
+        return tweet_feed.set_manual_result(post_id, result)
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM tweet_posts WHERE post_id=%s", (post_id,))
+        if not cur.fetchone():
+            return False
+        if result is None:
+            cur.execute("DELETE FROM tweet_bet_manual WHERE post_id=%s AND bet_key=%s", (post_id, bet_key[:80]))
+        else:
+            cur.execute("INSERT INTO tweet_bet_manual (post_id, bet_key, result, manual_at) VALUES (%s,%s,%s,UTC_TIMESTAMP()) "
+                        "ON DUPLICATE KEY UPDATE result=VALUES(result), manual_at=UTC_TIMESTAMP()", (post_id, bet_key[:80], result))
+    return True
+
+
+# ---------------------------------------------------------------- 合成投注
+def _num(x: Any) -> Optional[float]:
+    try:
+        return float(x) if x is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _slip_info(image_zh: Optional[str]) -> Tuple[int, Optional[float]]:
+    """(投注单里最多的场数, 该单的总赔率)。"""
+    best_n, odds = 0, None
+    try:
+        for x in (json.loads(image_zh) if image_zh else []):
+            sl = x.get("slip") if isinstance(x, dict) else None
+            if sl:
+                n = len(sl.get("legs") or [])
+                if n > best_n:
+                    best_n, odds = n, _num(sl.get("totalOdds"))
+    except json.JSONDecodeError:
+        pass
+    return best_n, odds
+
+
+def _leg_state(p: Dict[str, Any]) -> str:
+    if p["status"] in ("unsupported", "unmatched"):
+        return "manual"
+    if p["status"] == "new":
+        return "pending"
+    if p["pre_match"] == 0:
+        return "late"
+    if p["result"] == "pending":
+        return "pending"
+    return "void" if p["result"] == "void" else p["result"]
+
+
+def _multiplier(res: str, odds: Optional[float]) -> float:
+    o = odds if odds and odds > 1 else DEFAULT_ODDS
+    return {"hit": o, "hhit": 1 + 0.5 * (o - 1), "push": 1.0, "hmiss": 0.5, "miss": 0.0}[res]
+
+
+def _combine(legs: List[Dict[str, Any]], slip_odds: Optional[float]) -> Tuple[str, float]:
+    """已全部出结果的各腿 -> (结果, 倍数)。void 的腿当作不存在, push 的腿倍数 1。"""
+    live = [l for l in legs if l["state"] in RESULTS]
+    if not live:
+        return "void", 1.0
+    m = 1.0
+    for l in live:
+        m *= _multiplier(l["state"], l["odds"])
+    states = [l["state"] for l in live]
+    if "miss" in states:
+        res = "miss"
+    elif "hmiss" in states:
+        res = "hmiss"
+    elif all(s == "push" for s in states):
+        res = "push"
+    elif "hhit" in states:
+        res = "hhit"
+    else:
+        res = "hit"
+    if res == "hit" and slip_odds and len(live) == len(legs) and len(legs) > 1:
+        m = slip_odds                                   # 全中的串关, 倍数以票面总赔率为准
+    return res, m
+
+
+def _load(account: Optional[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, List[Dict[str, Any]]], Dict[Tuple[str, str], str]]:
+    ensure_tables()
+    ph = ",".join(["%s"] * len(SKIP_ACCOUNTS))
+    args: List[Any] = list(sorted(SKIP_ACCOUNTS))
+    acct_sql = ""
+    if account:
+        acct_sql = " AND p.account=%s"
+        args.append(account)
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute(f"SELECT p.post_id, p.account, p.posted_at, p.image_zh, p.manual_result, p.deleted_at FROM tweet_posts p "
+                    f"WHERE p.is_bet=1 AND p.account NOT IN ({ph}){acct_sql} AND (p.manual_result IS NOT NULL OR EXISTS (SELECT 1 FROM tweet_picks t WHERE t.post_id=p.post_id))", tuple(args))
+        posts = {r["post_id"]: r for r in (cur.fetchall() or [])}
+        picks: Dict[str, List[Dict[str, Any]]] = {}
+        if posts:
+            ids = list(posts)
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                cur.execute("SELECT * FROM tweet_picks WHERE post_id IN (%s) ORDER BY post_id, idx" % ",".join(["%s"] * len(chunk)), tuple(chunk))
+                for r in cur.fetchall() or []:
+                    picks.setdefault(r["post_id"], []).append(r)
+        cur.execute("SELECT post_id, bet_key, result FROM tweet_bet_manual")
+        man = {(r["post_id"], r["bet_key"]): r["result"] for r in (cur.fetchall() or [])}
+    return posts, picks, man
+
+
+def _match_key(p: Dict[str, Any]) -> str:
+    if p.get("fixture_id"):
+        return f"M:{p.get('fixture_src') or ''}{p['fixture_id']}"
+    return "M:" + re.sub(r"\s+", "", f"{p.get('home_en') or p.get('home') or ''}|{p.get('away_en') or p.get('away') or ''}").lower()
+
+
+def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
+    sc = p["score_h1"] if p["period"] == "h1" else p["score_full"]
+    st = _leg_state(p)
+    return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else "其他玩法", "odds": _num(p["odds"]),
+            "score": sc, "state": st, "stateZh": _ZH.get(st, st), "sport": p["sport"], "ko": p["kickoff"]}
+
+
+def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
+    posts, picks, man = _load(account)
+    bets: List[Dict[str, Any]] = []
+
+    def finish(post: Dict[str, Any], key: str, legs: List[Dict[str, Any]], slip_odds: Optional[float], manual: Optional[str], source: str) -> None:
+        kos = [l["ko"] for l in legs if l.get("ko")]
+        ts = max(kos) if kos else post["posted_at"]
+        if manual:
+            state, mult = manual, _multiplier(manual, slip_odds if len(legs) > 1 else (legs[0]["odds"] if legs else None))
+            if slip_odds and manual == "hit" and len(legs) > 1:
+                mult = slip_odds
+        else:
+            sts = [l["state"] for l in legs]
+            if "late" in sts:
+                state, mult = "late", 0.0
+            elif "manual" in sts:
+                state, mult = "manual", 0.0
+            elif "pending" in sts:
+                state, mult = "pending", 0.0
+            else:
+                state, mult = _combine(legs, slip_odds)
+        sports = {l["sport"] for l in legs}
+        odds_list = [l["odds"] for l in legs if l["odds"]]
+        total = slip_odds if (slip_odds and len(legs) > 1) else (None if not odds_list else (odds_list[0] if len(legs) == 1 or len(odds_list) == 1 else round(math.prod(odds_list), 2)))
+        match_names = list(dict.fromkeys(l["match"] for l in legs))
+        bets.append({"postId": post["post_id"], "betKey": key, "account": post["account"], "ts": ts, "sport": (sports.pop() if len(sports) == 1 else "mixed"),
+                     "title": match_names[0] if len(match_names) == 1 else f"{len(match_names)}场串关", "legs": [{k: v for k, v in l.items() if k != "ko"} for l in legs],
+                     "odds": total, "state": state, "stateZh": _ZH.get(state, state), "mult": mult, "source": source, "deleted": bool(post.get("deleted_at"))})
+
+    for pid, post in posts.items():
+        legs = [_leg_dict(p) for p in picks.get(pid, [])]
+        for lg, p in zip(legs, picks.get(pid, [])):
+            lg["_key"] = _match_key(p)
+        slip_n, slip_odds = _slip_info(post["image_zh"])
+        if post["manual_result"]:                                   # 整条帖子手动判定: 这条帖子算一次投注
+            finish(post, "POST", legs, slip_odds, post["manual_result"], "post")
+            continue
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for lg in legs:
+            groups.setdefault(lg["_key"], []).append(lg)
+        if slip_n >= 2 and len(groups) >= 2:                        # 一张投注单里的多场: 串关, 一次投注
+            finish(post, "P", legs, slip_odds, man.get((pid, "P")), "bet" if (pid, "P") in man else "auto")
+        else:
+            for key, g in groups.items():
+                finish(post, key, g, slip_odds if len(groups) == 1 and slip_n >= 1 else None, man.get((pid, key)), "bet" if (pid, key) in man else "auto")
+    return bets
+
+
+# ---------------------------------------------------------------- 统计
+def _streaks(seq: List[str]) -> Dict[str, Any]:
+    """seq: 按时间升序的 'W'/'L'。返回当前连续、最长连输、最长连赢。"""
+    max_l = max_w = run = 0
+    prev = None
+    for s in seq:
+        run = run + 1 if s == prev else 1
+        prev = s
+        if s == "L":
+            max_l = max(max_l, run)
+        else:
+            max_w = max(max_w, run)
+    return {"cur": ({"type": prev, "len": run} if seq else None), "maxLoss": max_l, "maxWin": max_w}
+
+
+def _rate(win: int, loss: int) -> Optional[float]:
+    return round(win * 100.0 / (win + loss), 1) if win + loss else None
+
+
+def stats(bets: List[Dict[str, Any]], stake: float = 100.0, now: Optional[datetime] = None) -> Dict[str, Any]:
+    now = now or datetime.utcnow()
+    done = sorted([b for b in bets if b["state"] in RESULTS], key=lambda b: b["ts"])
+    nopush = [b for b in done if b["state"] != "push"]
+
+    def win_loss(items: List[Dict[str, Any]]) -> Tuple[int, int]:
+        return sum(1 for b in items if b["state"] in WIN), sum(1 for b in items if b["state"] in LOSS)
+
+    def window(days: int) -> Dict[str, Any]:
+        items = [b for b in done if b["ts"] >= now - timedelta(days=days)] if days else done
+        w, l = win_loss(items)
+        pnl = sum(b["mult"] - 1 for b in items)
+        return {"decided": w + l, "win": w, "loss": l, "push": sum(1 for b in items if b["state"] == "push"), "rate": _rate(w, l), "profit": round(pnl * stake, 1)}
+
+    seq = ["W" if b["state"] in WIN else "L" for b in nopush]
+    s = _streaks(seq)
+    return {"d7": window(7), "d30": window(30), "all": window(0), "stake": stake,
+            "sequence": [{"r": ("W" if b["state"] in WIN else ("L" if b["state"] in LOSS else "P")), "half": b["state"] in ("hhit", "hmiss")} for b in done][-15:],
+            "cur": s["cur"], "maxLoss": s["maxLoss"], "maxWin": s["maxWin"],
+            "pending": sum(1 for b in bets if b["state"] == "pending"), "needManual": sum(1 for b in bets if b["state"] == "manual"),
+            "manual": sum(1 for b in bets if b["source"] in ("bet", "post"))}
+
+
+def _bj(ts: datetime) -> str:
+    return (ts + timedelta(hours=8)).strftime("%m-%d %H:%M")
+
+
+def rank(stake: float = 100.0) -> List[Dict[str, Any]]:
+    """各账号一张卡: 7 天命中率排序(没有判定的排后面, 同率按判定场数多的在前)。"""
+    import tweet_feed
+    by: Dict[str, List[Dict[str, Any]]] = {a: [] for a in tweet_feed.accounts() if a not in SKIP_ACCOUNTS}
+    for b in build_bets(None):
+        by.setdefault(b["account"], []).append(b)
+    out = [{"account": a, **stats(bs, stake)} for a, bs in by.items()]
+    out.sort(key=lambda x: (x["d7"]["rate"] is None, -(x["d7"]["rate"] or 0), -x["d7"]["decided"], x["account"]))
+    return out
+
+
+def account_detail(account: str, days: int = 0, sport: str = "", stake: float = 100.0) -> Dict[str, Any]:
+    bets = build_bets(account)
+    st = stats(bets, stake)
+    now = datetime.utcnow()
+    rows = [b for b in bets if (not days or b["ts"] >= now - timedelta(days=days)) and (not sport or b["sport"] == sport)]
+    rows.sort(key=lambda b: b["ts"], reverse=True)
+    return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
+
+
+def account_summary(account: Optional[str] = None, stake: float = 100.0) -> Dict[str, Any]:
+    """帖子页顶部汇总条(与榜单同一套口径, 全部时间)。"""
+    bets = build_bets(account)
+    st = stats(bets, stake)["all"]
+    return {"decided": st["decided"], "hit": st["win"], "miss": st["loss"], "push": st["push"], "rate": st["rate"], "profit": st["profit"], "stake": stake,
+            "manual": sum(1 for b in bets if b["source"] in ("bet", "post"))}

@@ -70,6 +70,28 @@
       }
     },
     {
+      "path": "pages/tweets/rank",
+      "style": {
+        "navigationBarTitleText": "账号排行榜",
+        "navigationBarBackgroundColor": "#0d9488",
+        "navigationBarTextStyle": "white",
+        "backgroundColorTop": "#e8f8f5",
+        "backgroundColorBottom": "#f0fdf9",
+        "disableScroll": true
+      }
+    },
+    {
+      "path": "pages/tweets/account",
+      "style": {
+        "navigationBarTitleText": "账号明细",
+        "navigationBarBackgroundColor": "#0d9488",
+        "navigationBarTextStyle": "white",
+        "backgroundColorTop": "#e8f8f5",
+        "backgroundColorBottom": "#f0fdf9",
+        "disableScroll": true
+      }
+    },
+    {
       "path": "pages/bd/list",
       "style": {
         "navigationBarTitleText": "北单比赛",

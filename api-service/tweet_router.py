@@ -40,6 +40,43 @@ def manual_result(post_id: str, body: ManualResult, user_id: int = Depends(requi
     return {"ok": True, "postId": post_id, "manualResult": body.result}
 
 
+class BetResult(BaseModel):
+    postId: str
+    betKey: str
+    result: Optional[str] = None
+
+
+@router.post("/bet-result")
+def bet_result(body: BetResult, user_id: int = Depends(require_auth)):
+    """榜单里对单次投注手动结算(优先于自动判定); betKey=POST 即整条帖子; result 为空取消。"""
+    import tweet_rank
+    if not body.postId.isdigit() or not body.betKey or len(body.betKey) > 80:
+        raise HTTPException(status_code=400, detail="参数无效")
+    if body.result is not None and body.result not in tweet_rank.RESULTS:
+        raise HTTPException(status_code=400, detail="result 无效")
+    if not tweet_rank.set_bet_manual(body.postId, body.betKey, body.result):
+        raise HTTPException(status_code=404, detail="帖子不存在")
+    return {"ok": True}
+
+
+@router.get("/rank")
+def rank(user_id: int = Depends(require_auth)):
+    import tweet_rank
+    return {"items": tweet_rank.rank()}
+
+
+@router.get("/rank/{account}")
+def rank_account(account: str, days: int = 0, sport: str = "", user_id: int = Depends(require_auth)):
+    import tweet_feed
+    import tweet_rank
+    from tweet_picks import SKIP_ACCOUNTS
+    if account not in tweet_feed.accounts() or account in SKIP_ACCOUNTS:
+        raise HTTPException(status_code=400, detail="account 无效")
+    if sport not in ("", "football", "basketball"):
+        raise HTTPException(status_code=400, detail="sport 无效")
+    return tweet_rank.account_detail(account, max(0, min(days, 365)), sport)
+
+
 @router.get("/summary")
 def summary(account: Optional[str] = None, user_id: int = Depends(require_auth)):
     import tweet_picks
