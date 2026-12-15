@@ -80,6 +80,8 @@ def ensure_tables() -> None:
     global _ready
     if _ready:
         return
+    import tweet_feed
+    tweet_feed.ensure_tables()                               # tweet_posts 的列(手动判定等)由它负责, 先确保建好
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(DDL)
@@ -561,18 +563,41 @@ def picks_for(post_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
     return out
 
 
+def _post_odds(image_zh: Optional[str], pick_odds: List[Optional[float]]) -> Optional[float]:
+    """手动判定整条帖子时用的赔率: 优先投注单的总赔率, 其次推荐项里的赔率(单个推荐才用), 都没有返回 None(按水位计)。"""
+    try:
+        for x in (json.loads(image_zh) if image_zh else []):
+            sl = x.get("slip") if isinstance(x, dict) else None
+            if sl and _num(sl.get("totalOdds")) and _num(sl.get("totalOdds")) > 1:
+                return _num(sl.get("totalOdds"))
+    except json.JSONDecodeError:
+        pass
+    vals = [o for o in pick_odds if o]
+    return vals[0] if len(vals) == 1 else None
+
+
 def summary(account: Optional[str] = None, stake: float = 100.0, water: float = 0.9) -> Dict[str, Any]:
-    """赛前发布、已出结果的推荐项: 命中率与固定注额盈亏。无赔率的按 water(默认 0.9)计。"""
+    """赛前发布、已出结果的推荐项: 命中率与固定注额盈亏。无赔率的按 water(默认 0.9)计。
+    手动判定过的帖子整条算一个单位, 以手动结果为准(优先于自动判定, 不看赛前/赛后), 该帖子的自动结果不再重复计入。"""
     ensure_tables()
-    sql = "SELECT account, result, odds FROM tweet_picks WHERE status='matched' AND pre_match=1 AND result IN ('hit','hhit','push','hmiss','miss')"
+    sql = ("SELECT account, result, odds FROM tweet_picks WHERE status='matched' AND pre_match=1 AND result IN ('hit','hhit','push','hmiss','miss') "
+           "AND post_id NOT IN (SELECT post_id FROM tweet_posts WHERE manual_result IS NOT NULL)")
     args: List[Any] = []
+    msql = "SELECT post_id, account, manual_result AS result, image_zh FROM tweet_posts WHERE manual_result IS NOT NULL"
     if account:
         sql += " AND account=%s"
+        msql += " AND account=%s"
         args.append(account)
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(sql, tuple(args))
-        rows = list(cur.fetchall() or [])
+        rows = [{"result": r["result"], "odds": r["odds"]} for r in (cur.fetchall() or [])]
+        cur.execute(msql, tuple(args))
+        manual = list(cur.fetchall() or [])
+        for m in manual:
+            cur.execute("SELECT odds FROM tweet_picks WHERE post_id=%s", (m["post_id"],))
+            po = _post_odds(m["image_zh"], [float(x["odds"]) if x["odds"] else None for x in (cur.fetchall() or [])])
+            rows.append({"result": m["result"], "odds": po})
     hit = sum(1 for r in rows if r["result"] in ("hit", "hhit"))
     miss = sum(1 for r in rows if r["result"] in ("miss", "hmiss"))
     pnl = 0.0
@@ -580,4 +605,4 @@ def summary(account: Optional[str] = None, stake: float = 100.0, water: float = 
         w = (float(r["odds"]) - 1) if r["odds"] else water
         pnl += {"hit": w, "hhit": 0.5 * w, "push": 0.0, "hmiss": -0.5, "miss": -1.0}[r["result"]]
     return {"decided": len(rows), "hit": hit, "miss": miss, "push": sum(1 for r in rows if r["result"] == "push"),
-            "rate": round(hit * 100.0 / (hit + miss), 1) if hit + miss else None, "profit": round(pnl * stake, 1), "stake": stake}
+            "rate": round(hit * 100.0 / (hit + miss), 1) if hit + miss else None, "profit": round(pnl * stake, 1), "stake": stake, "manual": len(manual)}

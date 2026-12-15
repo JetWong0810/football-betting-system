@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from fastapi.responses import Response
 
 from auth import require_auth
@@ -20,6 +21,23 @@ def posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] 
     if account not in accts:
         account = accts[0] if accts else None             # 不把所有账号混在一条流里: 没指定就取第一个账号
     return {"accounts": accts, "account": account or "", "items": tweet_feed.list_posts(account, limit, before, bet_only=not all) if account else []}
+
+
+class ManualResult(BaseModel):
+    result: Optional[str] = None      # hit/hhit/push/hmiss/miss; 空 = 取消手动判定
+
+
+@router.post("/{post_id}/result")
+def manual_result(post_id: str, body: ManualResult, user_id: int = Depends(require_auth)):
+    """手动判定整条帖子的结果, 优先于自动判定; result 为空表示取消手动判定。"""
+    import tweet_feed
+    if not post_id.isdigit():
+        raise HTTPException(status_code=400, detail="post_id 无效")
+    if body.result is not None and body.result not in tweet_feed.MANUAL_RESULTS:
+        raise HTTPException(status_code=400, detail="result 无效")
+    if not tweet_feed.set_manual_result(post_id, body.result):
+        raise HTTPException(status_code=404, detail="帖子不存在")
+    return {"ok": True, "postId": post_id, "manualResult": body.result}
 
 
 @router.get("/summary")

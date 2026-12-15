@@ -85,7 +85,34 @@ def ensure_tables() -> None:
         if not (cur.fetchone() or {}).get("n"):                  # 是否投注/下单帖: 已翻译的按"图片里识别出投注单"回填, 没翻译的等模型判断
             cur.execute("ALTER TABLE tweet_posts ADD COLUMN is_bet TINYINT NULL COMMENT '1=投注/下单帖(有投注单或明确的推荐),0=其他,NULL=还没判断'")
             cur.execute("UPDATE tweet_posts SET is_bet=IF(image_zh LIKE %s, 1, 0) WHERE translated_at IS NOT NULL", ('%"legs": [{%',))
+        cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name='deleted_at'")
+        if not (cur.fetchone() or {}).get("n"):                  # 作者删帖: 我们保留已抓到的内容, 只记下发现被删的时间
+            cur.execute("ALTER TABLE tweet_posts ADD COLUMN deleted_at DATETIME NULL COMMENT '发现作者已删除该帖的时间(UTC); 内容保留'")
+        for col, ddl in (("manual_result", "VARCHAR(8) NULL COMMENT '手动判定结果 hit/hhit/push/hmiss/miss; 优先于自动判定'"), ("manual_at", "DATETIME NULL COMMENT '手动判定时间(UTC)'")):
+            cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name=%s", (col,))
+            if not (cur.fetchone() or {}).get("n"):
+                cur.execute(f"ALTER TABLE tweet_posts ADD COLUMN {col} {ddl}")
     _ready = True
+
+
+MANUAL_RESULTS = ("hit", "hhit", "push", "hmiss", "miss")
+
+
+def set_manual_result(post_id: str, result: Optional[str]) -> bool:
+    """手动判定整条帖子的结果(优先于自动判定); result 为 None 表示取消手动判定、恢复自动结果。帖子不存在返回 False。"""
+    ensure_tables()
+    if result is not None and result not in MANUAL_RESULTS:
+        raise ValueError("result 无效")
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM tweet_posts WHERE post_id=%s", (post_id,))
+        if not cur.fetchone():
+            return False
+        if result is None:
+            cur.execute("UPDATE tweet_posts SET manual_result=NULL, manual_at=NULL WHERE post_id=%s", (post_id,))
+        else:
+            cur.execute("UPDATE tweet_posts SET manual_result=%s, manual_at=UTC_TIMESTAMP() WHERE post_id=%s", (result, post_id))
+    return True
 
 
 def accounts() -> List[str]:
@@ -511,6 +538,46 @@ def _backfilled(account: str) -> bool:
     return bool(r and r.get("backfilled_at"))
 
 
+def _self_hosted() -> Optional[str]:
+    return next((_base(h)[0] for h in MIRRORS if h.startswith(("http://", "https://"))), None)
+
+
+def _is_gone(account: str, post_id: str) -> bool:
+    """去自建 nitter 的单帖页确认: 只有明确返回 404 且页面写着 Tweet not found 才算已删除; 限流、报错、超时都不算。"""
+    base = _self_hosted()
+    if not base:
+        return False
+    try:
+        r = requests.get(f"{base}/{account}/status/{post_id}", headers={"User-Agent": UA}, timeout=30, allow_redirects=False)
+    except Exception:  # noqa: BLE001
+        return False
+    return r.status_code == 404 and "Tweet not found" in r.text
+
+
+def mark_deleted(account: str, feed: List[Dict[str, Any]], max_checks: int = 5) -> int:
+    """作者删帖检测, 删了也不删库里的内容, 只打标记。
+    RSS 只有最近约 20 条: 库里比 RSS 里最老一条还新、却不在 RSS 里的帖子, 是"疑似已删除", 再去单帖页确认一次(404 才算)。
+    之前被标记、后来又出现在 RSS 里的, 取消标记。"""
+    if not feed:
+        return 0
+    ids = [r["post_id"] for r in feed]
+    oldest = min(r["posted_at"] for r in feed)
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("UPDATE tweet_posts SET deleted_at=NULL WHERE account=%s AND deleted_at IS NOT NULL AND post_id IN (%s)" % ("%s", ",".join(["%s"] * len(ids))), (account, *ids))
+        cur.execute("SELECT post_id FROM tweet_posts WHERE account=%s AND deleted_at IS NULL AND posted_at>%s AND posted_at>UTC_TIMESTAMP()-INTERVAL 30 DAY "
+                    "AND post_id NOT IN (%s) ORDER BY posted_at DESC LIMIT %s" % ("%s", "%s", ",".join(["%s"] * len(ids)), "%s"), (account, oldest, *ids, max_checks))
+        cands = [x["post_id"] for x in (cur.fetchall() or [])]
+    n = 0
+    for pid in cands:
+        if _is_gone(account, pid):
+            with get_db() as conn:
+                conn.cursor().execute("UPDATE tweet_posts SET deleted_at=UTC_TIMESTAMP() WHERE post_id=%s AND deleted_at IS NULL", (pid,))
+            n += 1
+            logger.info("推特 %s 的帖子 %s 已被作者删除(内容已保留)", account, pid)
+    return n
+
+
 def run_once(account: str) -> Dict[str, Any]:
     """抓一个账号: 首次补抓最近 BACKFILL_DAYS 天(翻页), 之后用 RSS 取最新约 20 条做增量。只存入库, 翻译另外跑。"""
     ensure_tables()
@@ -527,9 +594,14 @@ def run_once(account: str) -> Dict[str, Any]:
     if rows is None:
         logger.warning("推特 %s: 所有镜像都没取到(代理或镜像不可用)", account)
         return res
+    feed = rows
     cutoff = datetime.utcnow() - timedelta(days=BACKFILL_DAYS)
     rows = [r for r in rows if r["posted_at"] >= cutoff]
     res.update(fetched=len(rows), new=_store(account, rows), ok=True)
+    try:
+        res["deleted"] = mark_deleted(account, feed)
+    except Exception:  # noqa: BLE001
+        logger.exception("推特 %s 删帖检测失败", account)
     return res
 
 
@@ -620,7 +692,7 @@ def _img_item(x: Any, account: str = "") -> Dict[str, Any]:
 
 def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None, bet_only: bool = True) -> List[Dict[str, Any]]:
     ensure_tables()
-    sql = "SELECT post_id, account, posted_at, text_orig, text_zh, image_zh, image_n, translated_at FROM tweet_posts WHERE 1=1"
+    sql = "SELECT post_id, account, posted_at, text_orig, text_zh, image_zh, image_n, translated_at, deleted_at, manual_result FROM tweet_posts WHERE 1=1"
     args: List[Any] = []
     if account:
         sql += " AND account=%s"
@@ -652,7 +724,8 @@ def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[
                     "ts": int(r["posted_at"].replace(tzinfo=timezone.utc).timestamp()), "textOrig": r["text_orig"], "textZh": r["text_zh"],
                     "images": [{"idx": i, **_img_item(imgs[i] if i < len(imgs) else None, r["account"])} for i in range(int(r["image_n"] or 0))],
                     "translated": bool(r["translated_at"]), "url": f"https://x.com/{r['account']}/status/{r['post_id']}",
-                    "picks": picks.get(r["post_id"], [])})
+                    "picks": picks.get(r["post_id"], []), "manualResult": r.get("manual_result"), "deleted": bool(r.get("deleted_at")),
+                    "deletedAt": ((r["deleted_at"] + timedelta(hours=8)).strftime("%m-%d %H:%M") if r.get("deleted_at") else None)})
     return out
 
 

@@ -27,19 +27,27 @@
 
         <view v-for="g in groups" :key="g.day">
           <view class="tw-day"><text class="tw-day-t">{{ g.label }}</text><view class="tw-day-line"></view></view>
-          <view v-for="p in g.items" :key="p.postId" class="tw-card">
+          <view v-for="p in g.items" :key="p.postId" class="tw-card" :class="{ deleted: p.deleted }">
             <view class="tw-head">
               <view class="tw-avatar"><text>{{ initial(p.account) }}</text></view>
               <view class="tw-who">
                 <view class="tw-name-row">
                   <text class="tw-name">@{{ p.account }}</text>
                   <text class="tw-tag" :class="{ slip: hasSlip(p) }">{{ hasSlip(p) ? '投注单' : '推荐' }}</text>
+                  <text v-if="p.deleted" class="tw-del">已删除</text>
                 </view>
                 <text class="tw-time">{{ p.postedAt.slice(6) }} · {{ ago(p.ts) }}</text>
               </view>
+              <text class="tw-settle" :class="{ on: p.manualResult }" @tap="settle(p)">结算</text>
               <text class="tw-link" @tap="copyLink(p)">复制链接</text>
             </view>
+            <view v-if="p.manualResult" class="tw-manual">
+              <text class="tw-manual-k">手动判定</text>
+              <text class="pk-chip" :class="'st-' + p.manualResult">{{ RES_ZH[p.manualResult] }}</text>
+              <text class="tw-manual-sub">优先于自动判定</text>
+            </view>
 
+            <text v-if="p.deleted" class="tw-del-note">作者已于 {{ p.deletedAt }} 删除该帖,以下是删除前抓取的内容</text>
             <text v-if="p.textZh" class="tw-zh" user-select>{{ p.textZh }}</text>
             <text v-else-if="!p.translated" class="tw-zh pending">翻译中,稍后刷新</text>
 
@@ -83,7 +91,7 @@
             </view>
 
             <view v-if="p.picks && p.picks.length" class="pk-box">
-              <view v-for="(k, i) in p.picks" :key="i" class="pk-row">
+              <view v-for="(k, i) in p.picks" :key="i" class="pk-row" :class="{ overridden: p.manualResult }">
                 <view class="pk-main">
                   <text class="pk-match">{{ k.match }}</text>
                   <text class="pk-text">{{ k.text }}<text v-if="k.odds" class="pk-odds"> @{{ k.odds }}</text></text>
@@ -141,6 +149,27 @@ const groups = computed(() => {
   })
 })
 
+const RES_ZH = { hit: '赢', hhit: '赢半', push: '和', hmiss: '输半', miss: '输' }
+const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss']
+function settle(p) {
+  const list = ['赢', '赢半', '和', '输半', '输']
+  if (p.manualResult) list.push('取消手动判定')
+  uni.showActionSheet({
+    itemList: list,
+    success: async ({ tapIndex }) => {
+      const result = tapIndex < RES_KEYS.length ? RES_KEYS[tapIndex] : null
+      try {
+        await request({ url: `/api/tweets/${p.postId}/result`, method: 'POST', data: { result }, timeout: 15000 })
+        const it = items.value.find((x) => x.postId === p.postId)
+        if (it) it.manualResult = result
+        loadSummary()
+        uni.showToast({ title: result ? `已判定:${RES_ZH[result]}` : '已取消手动判定', icon: 'none' })
+      } catch (e) {
+        uni.showToast({ title: '保存失败,稍后再试', icon: 'none' })
+      }
+    }
+  })
+}
 const resDone = (st) => ['hit', 'hhit', 'push', 'hmiss', 'miss'].includes(st)
 const rateCls = computed(() => { const r = sum.value && sum.value.rate; return r === null || r === undefined ? '' : r >= 50 ? 'up' : 'down' })
 const hasSlip = (p) => (p.images || []).some((im) => im.slip)
@@ -220,6 +249,14 @@ onLoad(async () => {
 .tw-cell { position: relative; display: flex; align-items: center; justify-content: center; height: 62rpx; padding: 0 12rpx; border-radius: 6rpx; background: #f1f5f9; border: 1rpx solid transparent; &.on { background: #f0fdfa; border-color: #5eead4; } }
 .tw-cell-t { font-size: 24rpx; color: #475569; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; .on > & { color: #0f766e; font-weight: 700; } }
 .chip-dot { position: absolute; top: 8rpx; right: 10rpx; width: 12rpx; height: 12rpx; border-radius: 50%; background: #ef4444; }
+.tw-card.deleted { border-color: #fecaca; background: #fffafa; }
+.tw-settle { font-size: 21rpx; font-weight: 600; color: #0f766e; padding: 4rpx 16rpx; border-radius: 6rpx; border: 1rpx solid #99f6e4; background: #f0fdfa; flex-shrink: 0; &.on { color: #fff; background: #0d9488; border-color: #0d9488; } }
+.tw-manual { display: flex; align-items: center; gap: 12rpx; margin-bottom: 12rpx; padding: 8rpx 14rpx; background: #f8fafc; border-radius: 6rpx; }
+.tw-manual-k { font-size: 22rpx; font-weight: 600; color: #475569; }
+.tw-manual-sub { font-size: 19rpx; color: #94a3b8; }
+.pk-row.overridden .pk-chip { opacity: 0.4; text-decoration: line-through; }
+.tw-del { font-size: 18rpx; padding: 0 10rpx; border-radius: 6rpx; color: #dc2626; background: #fff; border: 1rpx solid #fca5a5; }
+.tw-del-note { display: block; margin-bottom: 10rpx; font-size: 21rpx; color: #b91c1c; }
 .tw-tag { font-size: 18rpx; padding: 0 10rpx; border-radius: 6rpx; color: #0f766e; background: #f0fdfa; border: 1rpx solid #99f6e4; &.slip { color: #fff; background: #0d9488; border-color: #0d9488; } }
 .tw-list { flex: 1; min-height: 0; }
 .tw-inner { padding: 8rpx 24rpx 60rpx; }
