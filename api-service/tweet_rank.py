@@ -196,7 +196,7 @@ def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
             return (mk, p["market"], p["scope"], p["period"], p["side"], line)
         return (mk, "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))     # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
     return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _num(p["odds"]),
-            "score": sc, "state": st, "stateZh": ("比赛无效" if st == "void" else _ZH.get(st, st)), "sport": p["sport"], "ko": p["kickoff"],
+            "score": sc, "state": st, "stateZh": ("比赛无效" if st == "void" else _ZH.get(st, st)), "sport": p["sport"], "ko": p["kickoff"], "koBj": __import__("tweet_picks").ko_bj(p),
             "_key": nk, "_fx": fk, "_sig": sig(nk), "_sigfx": sig(fk)}
 
 

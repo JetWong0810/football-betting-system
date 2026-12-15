@@ -288,7 +288,7 @@ SYSTEM = """你是体育博彩(足球、篮球等)内容的翻译。输入是一
 {"text_zh": "正文的中文翻译", "is_bet": true 或 false, "images": [{"zh": "一句话中文说明", "slip": 投注单对象或 null}, ...]}
 规则:
 1. 忠实翻译,不润色、不评价、不补充没有的信息;保留 @用户名、数字、赔率、金额原样;网址写成"[链接]"。
-2. 球队和比赛用中文通用译名(如 Beşiktaş=贝西克塔斯, Fenerbahçe=费内巴切, Galatasaray=加拉塔萨雷, Atl Madrid=马德里竞技, PSV=PSV埃因霍温, AEK=AEK雅典),不确定的保留原文。
+2. 球队名一律写成中文(slip 里的 home/away 和各处文字都一样): 有通用译名的用通用译名(如 Beşiktaş=贝西克塔斯, Fenerbahçe=费内巴切, Galatasaray=加拉塔萨雷, Atl Madrid=马德里竞技, PSV=PSV埃因霍温, AEK=AEK雅典);没有通用译名的(小联赛/冷门球队)按发音音译成中文,并在后面用括号保留原名,如 "阿尔诺乔姆(Al Nojoom FC)",让人能看出是哪支球队。不要只留英文/土耳其文原名。
 3. 图片是投注单(有"Kupon/Toplam Oran/Kupon Tutarı/Maks. Kazanç"之类)时, slip 填:
    {"placed_at": "YYYY-MM-DD HH:MM"(票头上的日期时间原样给出,不要自己换算时区;dd/mm/yyyy 要转成 yyyy-mm-dd),
     "status": "待开赛" 或 "已赢" 或 "未中" 或 "未知"(票头绿色/Kazandı=已赢,红色/Kaybetti=未中,灰色且写 Maks. Kazanç=待开赛),

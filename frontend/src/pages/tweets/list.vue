@@ -94,7 +94,7 @@
             <view v-if="p.picks && p.picks.length" class="pk-box">
               <view v-for="(k, i) in p.picks" :key="i" class="pk-row" :class="{ overridden: p.manualResult }">
                 <view class="pk-main">
-                  <text class="pk-match">{{ k.match }}</text>
+                  <text class="pk-match">{{ k.match }}<text v-if="k.koBj" class="pk-ko">  开赛 {{ k.koBj }}</text></text>
                   <text class="pk-text">{{ k.text }}<text v-if="k.odds" class="pk-odds"> @{{ k.odds }}</text></text>
                   <text v-if="k.score && resDone(k.state)" class="pk-score">比分 {{ k.score }}</text>
                 </view>
@@ -311,6 +311,7 @@ onLoad(async (q) => {
 .pk-row { display: flex; align-items: center; gap: 12rpx; padding: 12rpx 0; border-bottom: 1rpx solid #f1f5f9; &:last-child { border-bottom: none; } }
 .pk-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pk-match { font-size: 22rpx; color: #64748b; }
+.pk-ko { color: #0f766e; font-weight: 600; }
 .pk-text { font-size: 27rpx; font-weight: 700; color: #0f172a; margin-top: 2rpx; }
 .pk-odds { font-size: 22rpx; font-weight: 600; color: #b45309; }
 .pk-score { font-size: 21rpx; color: #64748b; margin-top: 2rpx; }

@@ -102,7 +102,7 @@ SYSTEM = """你是体育投注推荐的整理员。输入是一个推特帖子�
 每个推荐项:
 {"sport": "football" 或 "basketball" 或 "other",
  "league": 联赛中文名或 null,
- "home": 主队中文名, "away": 客队中文名,
+ "home": 主队中文名(没有通用译名就音译并括号保留原名,如 阿尔诺乔姆(Al Nojoom FC); 不要只写英文), "away": 客队中文名(同上),
  "home_en": 主队的英文名(你对这支球队的通用英文写法, 如 Besiktas, Sacramento Kings, Guangzhou Loong Lions), "away_en": 客队英文名,
  "kickoff": "YYYY-MM-DD HH:MM"(帖子或投注单里写的开赛时间, 北京时间; 没写就 null),
  "market": "total"(大小球/大小分) 或 "handicap"(让球/让分) 或 "1x2"(胜平负/独赢) 或 "btts"(双方进球) 或 "other"(球员数据/单节/角球/牌/猜比分/其他),
@@ -599,6 +599,15 @@ def pick_text(p: Dict[str, Any]) -> str:
     return "其他玩法"
 
 
+def ko_bj(p: Dict[str, Any]) -> str:
+    """开赛时间(北京时间, 'MM-DD HH:MM')。优先用对上的真实比赛(库里是 UTC), 否则用帖子里写的开赛时间(本来就是北京时间)。"""
+    k = p.get("kickoff")
+    if k:
+        return (k + timedelta(hours=8)).strftime("%m-%d %H:%M")
+    h = p.get("kickoff_hint")
+    return str(h)[5:16] if h else ""
+
+
 def picks_for(post_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
     if not post_ids:
         return {}
@@ -623,7 +632,7 @@ def picks_for(post_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
         out.setdefault(p["post_id"], []).append({
             "match": f"{p['home']} vs {p['away']}" if p["home"] or p["away"] else "", "text": pick_text(p) if supported else (p.get("play_desc") or "其他玩法"), "odds": float(p["odds"]) if p["odds"] else None,
             "state": state, "stateZh": {"unsupported": "无法判定", "unmatched": "没对上比赛", "late": "赛后发布", "matching": "核对比赛中"}.get(state) or _RES_ZH.get(state, state),
-            "score": sc, "sport": p["sport"]})
+            "score": sc, "sport": p["sport"], "koBj": ko_bj(p)})
     return out
 
 

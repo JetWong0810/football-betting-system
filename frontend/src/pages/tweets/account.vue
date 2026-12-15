@@ -53,6 +53,7 @@
           <view v-for="(l, i) in b.legs" :key="i" class="ac-leg">
             <text class="ac-leg-m" v-if="b.legs.length > 1 || l.match !== b.title">{{ l.match }}</text>
             <text class="ac-leg-t">{{ l.text }}</text>
+            <text v-if="l.koBj" class="ac-leg-ko">开赛 {{ l.koBj }}</text>
             <text v-if="l.score && done(l.state)" class="ac-leg-s">比分 {{ l.score }}</text>
             <text class="ac-leg-c" :class="'st-' + l.state">{{ l.stateZh }}</text>
           </view>
@@ -181,6 +182,7 @@ onLoad((q) => {
 .ac-leg { display: flex; align-items: center; flex-wrap: wrap; gap: 4rpx 14rpx; margin-top: 12rpx; padding: 12rpx 16rpx; background: #f8fafc; border-radius: 6rpx; }
 .ac-leg-m { font-size: 21rpx; color: #64748b; }
 .ac-leg-t { font-size: 25rpx; font-weight: 600; color: #1e293b; }
+.ac-leg-ko { font-size: 20rpx; color: #0f766e; }
 .ac-leg-s { font-size: 20rpx; color: #94a3b8; }
 .ac-leg-c { margin-left: auto; font-size: 21rpx; font-weight: 700; color: #94a3b8; &.st-hit, &.st-hhit { color: #dc2626; } &.st-miss, &.st-hmiss { color: #16a34a; } &.st-manual, &.st-pending { color: #b45309; } }
 .ac-act { display: flex; justify-content: flex-end; margin-top: 12rpx; }
