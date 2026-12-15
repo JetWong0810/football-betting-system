@@ -57,6 +57,7 @@ services:
       TWEET_PUSH_SKIP: ${TWEET_PUSH_SKIP:-}
       PUSHPLUS_CHANNEL: ${PUSHPLUS_CHANNEL:-wechat}
       WX_CALLBACK_KEY: ${WX_CALLBACK_KEY}
+      WX_ACCOUNTS: ${WX_ACCOUNTS:-}
       WX_WORKER: "1"
     depends_on:
       mysql:

@@ -123,6 +123,11 @@ def _send(title: str, content: str, text: str = "") -> bool:
     return False
 
 
+def send_html(title: str, content: str) -> bool:
+    """给其他推送(公众号新文章等)复用的发送入口; 没配 token 返回 False。"""
+    return _send(title, content) if enabled() else False
+
+
 def process() -> Dict[str, int]:
     if not enabled():
         return {"sent": 0}

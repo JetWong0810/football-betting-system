@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from database import get_db
+from . import repository as store
 
 CST = timezone(timedelta(hours=8))
 MAX_REPROCESS = 5
@@ -31,7 +32,8 @@ _MATCH_COLS = ("m.match_id, m.match_code, m.league_name, m.home_team_name, m.awa
 
 def list_articles(link: str = "all", wxid: str = "", match_id: str = "", date: str = "",
                   page: int = 1, size: int = 20) -> Dict[str, Any]:
-    where, params = ["1=1"], []
+    sql0, p0 = store.active_sql("a")
+    where, params = [sql0], list(p0)
     if wxid:
         where.append("a.wxid=%s"); params.append(wxid)
     if date:
@@ -130,7 +132,8 @@ def article_detail(article_id: int) -> Optional[Dict[str, Any]]:
 def accounts() -> List[Dict[str, Any]]:
     with get_db() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT wxid, MAX(account_name) name, COUNT(*) n FROM wx_article GROUP BY wxid ORDER BY n DESC")
+        sql0, p0 = store.active_sql("wx_article")
+        cur.execute(f"SELECT wxid, MAX(account_name) name, COUNT(*) n FROM wx_article WHERE {sql0} GROUP BY wxid ORDER BY n DESC", p0)
         return [{"wxid": r["wxid"], "name": r["name"], "count": r["n"]} for r in cur.fetchall() or []]
 
 
@@ -221,7 +224,8 @@ def account_stats() -> List[Dict[str, Any]]:
     from .processor import CST as _  # noqa: F401  (保证模块可用)
     with get_db() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT wxid, MAX(account_name) name, COUNT(*) n FROM wx_article GROUP BY wxid")
+        sql0, p0 = store.active_sql("wx_article")
+        cur.execute(f"SELECT wxid, MAX(account_name) name, COUNT(*) n FROM wx_article WHERE {sql0} GROUP BY wxid", p0)
         accts = {r["wxid"]: {"wxid": r["wxid"], "name": r["name"], "articles": r["n"]} for r in cur.fetchall() or []}
         # 计入口径: 仅 strong/medium;weak 单列。按 (明说/推测) 分口径。
         cur.execute("SELECT wxid, market, explicit, (strength='weak') weak, result, COUNT(*) n FROM wx_article_pick "
@@ -290,8 +294,8 @@ def match_articles_context(match_id: str) -> List[Dict[str, Any]]:
         cur = conn.cursor()
         cur.execute(
             "SELECT a.id, a.wxid, a.account_name, a.title, a.publish_time, a.summary, LEFT(a.content, 2500) AS body, x.timing, x.status "
-            "FROM wx_article_match x JOIN wx_article a ON a.id=x.article_id WHERE x.match_id=%s "
-            "ORDER BY a.publish_time DESC LIMIT 6", (match_id,))
+            "FROM wx_article_match x JOIN wx_article a ON a.id=x.article_id WHERE x.match_id=%s AND " + store.active_sql("a")[0] + " "
+            "ORDER BY a.publish_time DESC LIMIT 6", (match_id, *store.active_sql("a")[1]))
         arts = list(cur.fetchall() or [])
         if not arts:
             return []

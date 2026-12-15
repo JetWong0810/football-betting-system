@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -48,3 +49,22 @@ def insert_article(p: Dict[str, Any]) -> bool:
             return cur.rowcount == 1
     except Exception as e:  # noqa: BLE001
         _wrap(e)
+
+
+# ---------------------------------------------------------------- 关注的公众号(白名单, 按名称关键字匹配)
+def active_keywords() -> list:
+    """WX_ACCOUNTS=老委鬼,侃侃懂足球,沙希尔谈足球 (名称包含关键字即可, 如'老委鬼PRO'); 不配置=不过滤。"""
+    return [k.strip() for k in (os.getenv("WX_ACCOUNTS") or "").split(",") if k.strip()]
+
+
+def is_active(name: str) -> bool:
+    ks = active_keywords()
+    return not ks or any(k in (name or "") for k in ks)
+
+
+def active_sql(alias: str = "a") -> tuple:
+    """-> (SQL 片段, 参数); 没配白名单时返回恒真。"""
+    ks = active_keywords()
+    if not ks:
+        return "1=1", []
+    return "(" + " OR ".join(f"{alias}.account_name LIKE %s" for _ in ks) + ")", [f"%{k}%" for k in ks]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import threading
 from typing import Any, Dict, Optional
 
 from typing import List
@@ -18,6 +19,29 @@ from . import repository as store
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/wx", tags=["wx-articles"])
+
+
+def _push_new(p: Dict[str, Any]) -> None:
+    try:
+        import html as _h
+        import tweet_push
+        from database import get_db
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM wx_article WHERE article_id=%s", (str(p["id"])[:128],))
+            row = cur.fetchone()
+        base = os.getenv("TWEET_PUSH_URL", "https://fc.jetwong.top").rstrip("/")
+        name, title = str(p.get("name") or "公众号"), str(p.get("title") or "")
+        desc = _h.escape(str(p.get("desc") or "").strip())[:200]
+        links = []
+        if row:
+            links.append(f"<a href='{base}/#/pages/articles/detail?id={row['id']}'>查看分析</a>")
+        if p.get("url"):
+            links.append(f"<a href='{_h.escape(str(p['url']))}'>阅读原文</a>")
+        body = f"<p><b>{_h.escape(name)}</b><br>{_h.escape(title)}</p>" + (f"<p><span style='color:#888'>{desc}</span></p>" if desc else "") + (f"<p>{' · '.join(links)}</p>" if links else "")
+        tweet_push.send_html(f"{name}:{title}"[:90], body)
+    except Exception:  # noqa: BLE001
+        logger.exception("wx 新文章推送失败")
 
 MAX_CONTENT = 400_000
 
@@ -41,12 +65,16 @@ def wx_callback(payload: Dict[str, Any], authorization: Optional[str] = Header(N
     c = payload.get("content")
     if isinstance(c, str) and len(c) > MAX_CONTENT:
         payload["content"] = c[:MAX_CONTENT]
+    if not store.is_active(str(payload.get("name") or "")):       # 没关注的公众号: 不落库、不分析(省模型调用), 直接确认收到
+        return {"ok": True, "ignored": True}
     try:
         is_new = store.insert_article(payload)
     except store.WxStoreUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))
     logger.info("wx callback %s [%s] %s new=%s", payload.get("id"), payload.get("name"),
                 str(payload.get("title"))[:40], is_new)
+    if is_new:
+        threading.Thread(target=_push_new, args=(payload,), daemon=True).start()       # 新文章推送到手机, 不拖慢回调
     return {"ok": True, "duplicate": not is_new}
 
 
