@@ -2,7 +2,7 @@
   <view class="rk-page">
     <view class="rk-top">
       <text class="rk-title">账号排行榜</text>
-      <text class="rk-sub">按 7 天命中率排序 · 赢半算赢、输半算输 · 走水和赛后发布不计入</text>
+      <text class="rk-sub">按 7 天命中率排序 · 赢半算赢、输半算输 · 走水不计入、赛后发布和重复发布不算</text>
     </view>
     <scroll-view class="rk-list" scroll-y refresher-enabled :refresher-triggered="refreshing" @refresherrefresh="onRefresh">
       <view class="rk-inner">
@@ -44,7 +44,7 @@
           </view>
         </view>
 
-        <view class="rk-note">盘路为最近 15 次已出结果的投注,右边最新;虚线框表示赢半或输半。一张投注单的多场算一次投注;含系统判不了的玩法的投注先不计入,在账号明细里可手动结算。</view>
+        <view class="rk-note">盘路为最近 15 次已出结果的投注,右边最新;虚线框表示赢半或输半。一张投注单的多场算一次投注;同一投注重复发布只算最早一次;含系统判不了的玩法的投注先不计入,在账号明细里可手动结算。</view>
       </view>
     </scroll-view>
   </view>

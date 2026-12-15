@@ -49,7 +49,7 @@
             <text class="ac-btn" :class="{ pri: b.state === 'manual' }" @tap="settle(b)">{{ b.state === 'manual' ? '手动结算' : '结算' }}</text>
           </view>
         </view>
-        <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。手动结算优先于自动判定。</view>
+        <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定。</view>
       </view>
     </scroll-view>
   </view>

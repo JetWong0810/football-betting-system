@@ -5,7 +5,7 @@
 - 同一场比赛在同一个帖子里推了几个玩法=一次"且"的投注, 全部猜中才算赢。
 - 手动判定整条帖子(卡片上的"结算")=这条帖子算一次投注, 以手动结果为准; 榜单里也可以对单次投注手动结算(优先于自动判定)。
 - 含系统判不了的玩法(角球、球员数据等)或没对上比赛的投注 => "待结算", 不计入统计, 等手动结算。
-- 赛后发布的不计入。赢半算赢, 输半算输; 走水不计入命中率, 也不打断连赢连输。
+- 同一账号重复发布的同一投注(连续重复帖、赛后转发)只留一次; 赛后发布的不进榜单。赢半算赢, 输半算输; 走水不计入命中率, 也不打断连赢连输。
 阿闯不参与。
 """
 from __future__ import annotations
@@ -159,14 +159,17 @@ def _load(account: Optional[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, 
 def _match_key(p: Dict[str, Any]) -> str:
     if p.get("fixture_id"):
         return f"M:{p.get('fixture_src') or ''}{p['fixture_id']}"
-    return "M:" + re.sub(r"\s+", "", f"{p.get('home_en') or p.get('home') or ''}|{p.get('away_en') or p.get('away') or ''}").lower()
+    # 没对上比赛的: 用中文队名(同一个账号发的帖子里写法稳定); 英文名是模型猜的, 同一场不同帖子里常常拼法不一样
+    return "M:" + re.sub(r"\s+", "", f"{p.get('home') or p.get('home_en') or ''}|{p.get('away') or p.get('away_en') or ''}").lower()
 
 
 def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
     sc = p["score_h1"] if p["period"] == "h1" else p["score_full"]
     st = _leg_state(p)
+    line = None if p["line"] is None else float(p["line"])
+    sig = (_match_key(p), p["market"], p["scope"], p["period"], p["side"], line) if p["status"] != "unsupported" else (_match_key(p), "other", _num(p["odds"]))
     return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else "其他玩法", "odds": _num(p["odds"]),
-            "score": sc, "state": st, "stateZh": _ZH.get(st, st), "sport": p["sport"], "ko": p["kickoff"]}
+            "score": sc, "state": st, "stateZh": _ZH.get(st, st), "sport": p["sport"], "ko": p["kickoff"], "sig": sig}
 
 
 def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -194,8 +197,9 @@ def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
         odds_list = [l["odds"] for l in legs if l["odds"]]
         total = slip_odds if (slip_odds and len(legs) > 1) else (None if not odds_list else (odds_list[0] if len(legs) == 1 or len(odds_list) == 1 else round(math.prod(odds_list), 2)))
         match_names = list(dict.fromkeys(l["match"] for l in legs))
-        bets.append({"postId": post["post_id"], "betKey": key, "account": post["account"], "ts": ts, "sport": (sports.pop() if len(sports) == 1 else "mixed"),
-                     "title": match_names[0] if len(match_names) == 1 else f"{len(match_names)}场串关", "legs": [{k: v for k, v in l.items() if k != "ko"} for l in legs],
+        sig = tuple(sorted((repr(l["sig"]) for l in legs))) or (("POST", post["post_id"]),)
+        bets.append({"postId": post["post_id"], "betKey": key, "account": post["account"], "ts": ts, "posted": post["posted_at"], "sig": sig, "sport": (sports.pop() if len(sports) == 1 else "mixed"),
+                     "title": match_names[0] if len(match_names) == 1 else f"{len(match_names)}场串关", "legs": [{k: v for k, v in l.items() if k not in ("ko", "sig", "_key")} for l in legs],
                      "odds": total, "state": state, "stateZh": _ZH.get(state, state), "mult": mult, "source": source, "deleted": bool(post.get("deleted_at"))})
 
     for pid, post in posts.items():
@@ -214,7 +218,20 @@ def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
         else:
             for key, g in groups.items():
                 finish(post, key, g, slip_odds if len(groups) == 1 and slip_n >= 1 else None, man.get((pid, key)), "bet" if (pid, key) in man else "auto")
-    return bets
+    bets = _dedupe(bets)
+    return [b for b in bets if b["state"] != "late"]                  # 赛后发布的(没被手动结算的)不进榜单
+
+
+def _dedupe(bets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """同一账号对同一场(组)比赛、同样选项的重复投注只留一次: 连续发的重复帖、赛后转发/重发都算重复。
+    留哪一条: 有手动结算的优先(别丢掉你已经判过的), 其次最早发的。"""
+    groups: Dict[Tuple[str, Tuple[str, ...]], List[Dict[str, Any]]] = {}
+    for b in bets:
+        groups.setdefault((b["account"], b["sig"]), []).append(b)
+    out = []
+    for g in groups.values():
+        out.append(min(g, key=lambda b: (0 if b["source"] != "auto" else 1, b["posted"])))
+    return out
 
 
 # ---------------------------------------------------------------- 统计
@@ -280,7 +297,7 @@ def account_detail(account: str, days: int = 0, sport: str = "", stake: float = 
     now = datetime.utcnow()
     rows = [b for b in bets if (not days or b["ts"] >= now - timedelta(days=days)) and (not sport or b["sport"] == sport)]
     rows.sort(key=lambda b: b["ts"], reverse=True)
-    return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
+    return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
 
 
 def account_summary(account: Optional[str] = None, stake: float = 100.0) -> Dict[str, Any]:
