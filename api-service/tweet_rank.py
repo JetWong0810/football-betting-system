@@ -5,7 +5,7 @@
 - 同一场比赛在同一个帖子里推了几个玩法=一次"且"的投注, 全部猜中才算赢。
 - 手动判定整条帖子(卡片上的"结算")=这条帖子算一次投注, 以手动结果为准; 榜单里也可以对单次投注手动结算(优先于自动判定)。
 - 含系统判不了的玩法(角球、球员数据等)或没对上比赛的投注 => "待结算", 不计入统计, 等手动结算。
-- 同一账号重复发布的同一投注(连续重复帖、赛后转发)只留一次; 赛后发布的不进榜单。赢半算赢, 输半算输; 走水不计入命中率, 也不打断连赢连输。
+- 被作者删除的帖子照常保留并计入统计(账号常会删掉没中的), 榜单里单独标注; 同一账号重复发布的同一投注(连续重复帖、赛后转发)只留一次; 赛后发布的不进榜单。赢半算赢, 输半算输; 走水不计入命中率, 也不打断连赢连输。
 阿闯不参与。
 """
 from __future__ import annotations
@@ -268,11 +268,14 @@ def stats(bets: List[Dict[str, Any]], stake: float = 100.0, now: Optional[dateti
         pnl = sum(b["mult"] - 1 for b in items)
         return {"decided": w + l, "win": w, "loss": l, "push": sum(1 for b in items if b["state"] == "push"), "rate": _rate(w, l), "profit": round(pnl * stake, 1)}
 
+    dels = [b for b in bets if b["deleted"]]                       # 作者已删除的帖子: 照常计入上面的统计, 这里单独列出来
     seq = ["W" if b["state"] in WIN else "L" for b in nopush]
     s = _streaks(seq)
     return {"d7": window(7), "d30": window(30), "all": window(0), "stake": stake,
             "sequence": [{"r": ("W" if b["state"] in WIN else ("L" if b["state"] in LOSS else "P")), "half": b["state"] in ("hhit", "hmiss")} for b in done][-15:],
             "cur": s["cur"], "maxLoss": s["maxLoss"], "maxWin": s["maxWin"],
+            "del": {"n": len(dels), "win": sum(1 for b in dels if b["state"] in WIN), "loss": sum(1 for b in dels if b["state"] in LOSS),
+                    "wait": sum(1 for b in dels if b["state"] in ("pending", "manual"))},
             "pending": sum(1 for b in bets if b["state"] == "pending"), "needManual": sum(1 for b in bets if b["state"] == "manual"),
             "manual": sum(1 for b in bets if b["source"] in ("bet", "post"))}
 
@@ -292,11 +295,11 @@ def rank(stake: float = 100.0) -> List[Dict[str, Any]]:
     return out
 
 
-def account_detail(account: str, days: int = 0, sport: str = "", stake: float = 100.0) -> Dict[str, Any]:
+def account_detail(account: str, days: int = 0, sport: str = "", deleted: bool = False, stake: float = 100.0) -> Dict[str, Any]:
     bets = build_bets(account)
     st = stats(bets, stake)
     now = datetime.utcnow()
-    rows = [b for b in bets if (not days or b["ts"] >= now - timedelta(days=days)) and (not sport or b["sport"] == sport)]
+    rows = [b for b in bets if (not days or b["ts"] >= now - timedelta(days=days)) and (not sport or b["sport"] == sport) and (not deleted or b["deleted"])]
     rows.sort(key=lambda b: b["ts"], reverse=True)
     return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
 

@@ -66,7 +66,7 @@ def rank(user_id: int = Depends(require_auth)):
 
 
 @router.get("/rank/{account}")
-def rank_account(account: str, days: int = 0, sport: str = "", user_id: int = Depends(require_auth)):
+def rank_account(account: str, days: int = 0, sport: str = "", deleted: int = 0, user_id: int = Depends(require_auth)):
     import tweet_feed
     import tweet_rank
     from tweet_picks import SKIP_ACCOUNTS
@@ -74,7 +74,7 @@ def rank_account(account: str, days: int = 0, sport: str = "", user_id: int = De
         raise HTTPException(status_code=400, detail="account 无效")
     if sport not in ("", "football", "basketball"):
         raise HTTPException(status_code=400, detail="sport 无效")
-    return tweet_rank.account_detail(account, max(0, min(days, 365)), sport)
+    return tweet_rank.account_detail(account, max(0, min(days, 365)), sport, bool(deleted))
 
 
 @router.get("/summary")

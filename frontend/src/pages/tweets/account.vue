@@ -16,11 +16,14 @@
         <text class="ac-f">最长连输 <text class="ac-fb down">{{ st.maxLoss }}</text></text>
         <text class="ac-f">最长连赢 <text class="ac-fb up">{{ st.maxWin }}</text></text>
         <text v-if="st.needManual" class="ac-f warn">待结算 {{ st.needManual }}</text>
+        <text v-if="st.del && st.del.n" class="ac-f delt">已删帖 {{ st.del.n }}(赢 {{ st.del.win }} 输 {{ st.del.loss }}<text v-if="st.del.wait"> 待 {{ st.del.wait }}</text>)</text>
       </view>
       <view class="ac-tabs">
         <text v-for="t in RANGES" :key="t.d" class="ac-tab" :class="{ on: days === t.d }" @tap="setDays(t.d)">{{ t.n }}</text>
         <text class="ac-gap"></text>
         <text v-for="t in SPORTS" :key="t.s" class="ac-tab" :class="{ on: sport === t.s }" @tap="setSport(t.s)">{{ t.n }}</text>
+        <text class="ac-gap"></text>
+        <text class="ac-tab" :class="{ on: onlyDel }" @tap="toggleDel">只看已删除</text>
       </view>
     </view>
 
@@ -30,7 +33,7 @@
         <view v-else-if="errText" class="ac-state">{{ errText }}</view>
         <view v-else-if="!bets.length" class="ac-state">这个范围内还没有投注</view>
 
-        <view v-for="b in bets" :key="b.postId + b.betKey" class="ac-card" :class="{ warn: b.state === 'manual' }">
+        <view v-for="b in bets" :key="b.postId + b.betKey" class="ac-card" :class="{ warn: b.state === 'manual', gone: b.deleted }">
           <view class="ac-row1">
             <text class="ac-time">{{ b.time }}</text>
             <text v-if="b.legs.length > 1" class="ac-tag">串关</text>
@@ -49,7 +52,7 @@
             <text class="ac-btn" :class="{ pri: b.state === 'manual' }" @tap="settle(b)">{{ b.state === 'manual' ? '手动结算' : '结算' }}</text>
           </view>
         </view>
-        <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定。</view>
+        <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。被作者删除的帖子照常保留、计入统计并标"已删除";同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定。</view>
       </view>
     </scroll-view>
   </view>
@@ -66,6 +69,7 @@ const st = ref(null)
 const bets = ref([])
 const days = ref(0)
 const sport = ref('')
+const onlyDel = ref(false)
 const loading = ref(false)
 const refreshing = ref(false)
 const errText = ref('')
@@ -83,7 +87,7 @@ async function load() {
   loading.value = true
   errText.value = ''
   try {
-    const r = await request({ url: `/api/tweets/rank/${encodeURIComponent(account.value)}`, data: { days: days.value, sport: sport.value }, timeout: 30000 })
+    const r = await request({ url: `/api/tweets/rank/${encodeURIComponent(account.value)}`, data: { days: days.value, sport: sport.value, deleted: onlyDel.value ? 1 : 0 }, timeout: 30000 })
     st.value = r.stats
     bets.value = r.bets || []
   } catch (e) {
@@ -93,6 +97,7 @@ async function load() {
   }
 }
 function setDays(d) { if (days.value !== d) { days.value = d; load() } }
+function toggleDel() { onlyDel.value = !onlyDel.value; load() }
 function setSport(s) { if (sport.value !== s) { sport.value = s; load() } }
 async function onRefresh() { refreshing.value = true; await load(); refreshing.value = false }
 
@@ -133,7 +138,7 @@ onLoad((q) => {
   &.W { background: #dc2626; } &.L { background: #16a34a; } &.P { background: #94a3b8; }
   &.half { border: 2rpx dashed #fff; box-shadow: 0 0 0 2rpx currentColor; opacity: 0.8; } }
 .ac-strk { display: flex; flex-wrap: wrap; gap: 6rpx 24rpx; margin-top: 10rpx; }
-.ac-f { font-size: 21rpx; color: #64748b; &.warn { color: #b45309; font-weight: 600; } }
+.ac-f { font-size: 21rpx; color: #64748b; &.warn { color: #b45309; font-weight: 600; } &.delt { color: #dc2626; font-weight: 600; } }
 .ac-fb { font-weight: 700; &.up { color: #dc2626; } &.down { color: #16a34a; } }
 .ac-tabs { display: flex; align-items: center; gap: 8rpx; margin-top: 12rpx; }
 .ac-gap { width: 16rpx; }
@@ -141,6 +146,7 @@ onLoad((q) => {
 .ac-list { flex: 1; min-height: 0; }
 .ac-inner { padding: 14rpx 24rpx 60rpx; }
 .ac-state { text-align: center; color: #94a3b8; font-size: 24rpx; padding: 60rpx 0; }
+.ac-card.gone { border-color: #fecaca; background: #fffafa; }
 .ac-card { background: #fff; border: 1rpx solid #e2e8f0; border-radius: 6rpx; padding: 18rpx 22rpx 14rpx; margin-bottom: 14rpx; &.warn { border-color: #fde68a; background: #fffdf5; } }
 .ac-row1 { display: flex; align-items: center; gap: 10rpx; }
 .ac-time { font-size: 21rpx; color: #94a3b8; margin-right: auto; }

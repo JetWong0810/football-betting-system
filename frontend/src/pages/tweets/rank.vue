@@ -41,10 +41,11 @@
             <text class="rk-f">最长连输 <text class="rk-fb down">{{ a.maxLoss }}</text></text>
             <text class="rk-f">最长连赢 <text class="rk-fb up">{{ a.maxWin }}</text></text>
             <text v-if="a.needManual" class="rk-f warn">待结算 {{ a.needManual }}</text>
+            <text v-if="a.del && a.del.n" class="rk-f delt">已删帖 {{ a.del.n }}(赢 {{ a.del.win }} 输 {{ a.del.loss }}<text v-if="a.del.wait"> 待 {{ a.del.wait }}</text>)</text>
           </view>
         </view>
 
-        <view class="rk-note">盘路为最近 15 次已出结果的投注,右边最新;虚线框表示赢半或输半。一张投注单的多场算一次投注;同一投注重复发布只算最早一次;含系统判不了的玩法的投注先不计入,在账号明细里可手动结算。</view>
+        <view class="rk-note">盘路为最近 15 次已出结果的投注,右边最新;虚线框表示赢半或输半。一张投注单的多场算一次投注;被作者删除的帖子照常保留并计入(红字标注已删帖数),同一投注重复发布只算最早一次;含系统判不了的玩法的投注先不计入,在账号明细里可手动结算。</view>
       </view>
     </scroll-view>
   </view>
@@ -118,7 +119,7 @@ onShow(() => { if (first) { first = false; return } load() })   // 从明细页�
   &.half { border: 2rpx dashed #fff; box-shadow: 0 0 0 2rpx currentColor; opacity: 0.8; } }
 .rk-seq-empty { display: block; margin-top: 16rpx; font-size: 21rpx; color: #94a3b8; }
 .rk-foot { display: flex; flex-wrap: wrap; gap: 8rpx 24rpx; margin-top: 14rpx; padding-top: 12rpx; border-top: 1rpx solid #f1f5f9; }
-.rk-f { font-size: 21rpx; color: #64748b; &.warn { color: #b45309; font-weight: 600; } }
+.rk-f { font-size: 21rpx; color: #64748b; &.warn { color: #b45309; font-weight: 600; } &.delt { color: #dc2626; font-weight: 600; } }
 .rk-fb { font-weight: 700; &.up { color: #dc2626; } &.down { color: #16a34a; } }
 .rk-note { margin-top: 8rpx; font-size: 19rpx; color: #94a3b8; line-height: 1.6; }
 </style>

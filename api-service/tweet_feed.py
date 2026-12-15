@@ -1,4 +1,4 @@
-"""推特账号帖子跟踪: 抓取指定账号的公开帖子(首次补抓最近一个月, 之后每小时抓新的), 把正文和图片(多为投注单截图)里的比赛信息翻译成中文并存库, 给页面浏览。
+"""推特账号帖子跟踪: 抓取指定账号的公开帖子(新账号首次补抓最近几天, 之后每 30 分钟抓新的), 把正文和图片(多为投注单截图)里的比赛信息翻译成中文并存库, 给页面浏览。
 
 抓取: 通过镜像站的 RSS(不登录; 镜像站在境外, 需要 SOCKS 代理, 环境变量 TWEET_PROXY, 形如 socks5h://10.10.0.30:23456),
       依次尝试几个镜像域名, 每次约最近 20 条。图片通过同一代理下载后存进库(浏览器直接访问 twimg 在国内打不开)。
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 MIRRORS = [m.strip() for m in os.getenv("TWEET_MIRRORS", "http://nitter:8080,teapawt.org,nitter.cf,teapawt.net").split(",") if m.strip()]
 BACKFILL_DAYS = int(os.getenv("TWEET_BACKFILL_DAYS", "3"))       # 新账号首次只补抓最近 3 天
-FETCH_INTERVAL_SEC = int(os.getenv("TWEET_FETCH_INTERVAL_SEC", "3600"))   # 抓新帖的间隔, 默认每小时
+FETCH_INTERVAL_SEC = int(os.getenv("TWEET_FETCH_INTERVAL_SEC", "1800"))   # 抓新帖的间隔, 默认每 30 分钟(缩短是为了更早抓到发了很快又删掉的帖子)
 TICK_SEC = 600                                                   # 调度器每 10 分钟醒一次: 到点没抓过就抓, 有没翻译完的就接着翻
 MAX_PAGES = 15
 MAX_TRANSLATE_PER_PASS = 20
