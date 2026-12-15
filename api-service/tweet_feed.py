@@ -491,7 +491,8 @@ def translate_pending(limit: int = MAX_TRANSLATE_PER_PASS) -> Dict[str, int]:
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute("SELECT post_id, account, text_orig, image_urls FROM tweet_posts WHERE translated_at IS NULL AND translate_tries<3 ORDER BY posted_at DESC LIMIT 200")
-        todo = list(cur.fetchall() or [])
+        active = set(accounts())
+        todo = [r for r in (cur.fetchall() or []) if r["account"] in active]      # 已移除的账号不再翻译
     calls = 0
     for r in todo:
         text = r["text_orig"] or ""

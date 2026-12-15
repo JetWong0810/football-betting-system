@@ -60,7 +60,12 @@ def set_bet_manual(post_id: str, bet_key: str, result: Optional[str]) -> bool:
         if not cur.fetchone():
             return False
         if result is None:
-            cur.execute("DELETE FROM tweet_bet_manual WHERE post_id=%s AND bet_key=%s", (post_id, bet_key[:80]))
+            keys = {bet_key[:80]}
+            cur.execute("SELECT * FROM tweet_picks WHERE post_id=%s", (post_id,))
+            for p in cur.fetchall() or []:                         # 早期的记录可能挂在对上比赛后的标识上, 一并取消
+                if _name_key(p) == bet_key and _fix_key(p):
+                    keys.add(_fix_key(p)[:80])
+            cur.execute("DELETE FROM tweet_bet_manual WHERE post_id=%s AND bet_key IN (%s)" % ("%s", ",".join(["%s"] * len(keys))), (post_id, *keys))
         else:
             cur.execute("INSERT INTO tweet_bet_manual (post_id, bet_key, result, manual_at) VALUES (%s,%s,%s,UTC_TIMESTAMP()) "
                         "ON DUPLICATE KEY UPDATE result=VALUES(result), manual_at=UTC_TIMESTAMP()", (post_id, bet_key[:80], result))
@@ -141,6 +146,13 @@ def _load(account: Optional[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, 
     if account:
         acct_sql = " AND p.account=%s"
         args.append(account)
+    else:                                                           # 不指定账号时只统计当前在抓取的账号(已移除的账号不再出现在榜单和汇总里, 数据保留在库里)
+        import tweet_feed
+        act = [a for a in tweet_feed.accounts() if a not in SKIP_ACCOUNTS]
+        if not act:
+            return {}, {}, {}
+        acct_sql = " AND p.account IN (%s)" % ",".join(["%s"] * len(act))
+        args.extend(act)
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(f"SELECT p.post_id, p.account, p.posted_at, p.image_zh, p.manual_result, p.deleted_at FROM tweet_posts p "
@@ -159,11 +171,15 @@ def _load(account: Optional[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, 
     return posts, picks, man
 
 
-def _match_key(p: Dict[str, Any]) -> str:
-    if p.get("fixture_id"):
-        return f"M:{p.get('fixture_src') or ''}{p['fixture_id']}"
-    # 没对上比赛的: 用中文队名(同一个账号发的帖子里写法稳定); 英文名是模型猜的, 同一场不同帖子里常常拼法不一样
+def _name_key(p: Dict[str, Any]) -> str:
+    """一场比赛的稳定标识(用中文队名)。投注的 bet_key 用它, 手动结算的记录挂在它上面, 不会因为后来对上了真实比赛而变掉。
+    英文名是模型猜的, 同一场不同帖子里常常拼法不一样, 所以不用。"""
     return "M:" + re.sub(r"\s+", "", f"{p.get('home') or p.get('home_en') or ''}|{p.get('away') or p.get('away_en') or ''}").lower()
+
+
+def _fix_key(p: Dict[str, Any]) -> Optional[str]:
+    """对上真实比赛后的标识; 只用来认"同一场"(去重、合并), 以及兼容早期挂在它上面的手动结算记录。"""
+    return f"M:{p.get('fixture_src') or ''}{p['fixture_id']}" if p.get("fixture_id") else None
 
 
 def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -171,9 +187,17 @@ def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
     st = _leg_state(p)
     line = None if p["line"] is None else float(p["line"])
     desc = (p.get("play_desc") or "").strip()
-    sig = (_match_key(p), p["market"], p["scope"], p["period"], p["side"], line) if p["status"] != "unsupported" else (_match_key(p), "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))   # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
+    nk, fk = _name_key(p), _fix_key(p)
+
+    def sig(mk: Optional[str]) -> Optional[tuple]:
+        if mk is None:
+            return None
+        if p["status"] != "unsupported":
+            return (mk, p["market"], p["scope"], p["period"], p["side"], line)
+        return (mk, "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))     # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
     return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _num(p["odds"]),
-            "score": sc, "state": st, "stateZh": ("比赛无效" if st == "void" else _ZH.get(st, st)), "sport": p["sport"], "ko": p["kickoff"], "sig": sig}
+            "score": sc, "state": st, "stateZh": ("比赛无效" if st == "void" else _ZH.get(st, st)), "sport": p["sport"], "ko": p["kickoff"],
+            "_key": nk, "_fx": fk, "_sig": sig(nk), "_sigfx": sig(fk)}
 
 
 def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -203,41 +227,68 @@ def build_bets(account: Optional[str] = None) -> List[Dict[str, Any]]:
         odds_list = [l["odds"] for l in legs if l["odds"]]
         total = slip_odds if (slip_odds and len(legs) > 1) else (None if not odds_list else (odds_list[0] if len(legs) == 1 or len(odds_list) == 1 else round(math.prod(odds_list), 2)))
         match_names = list(dict.fromkeys(l["match"] for l in legs))
-        sig = tuple(sorted((repr(l["sig"]) for l in legs))) or (("POST", post["post_id"]),)
-        bets.append({"postId": post["post_id"], "betKey": key, "account": post["account"], "ts": ts, "posted": post["posted_at"], "sig": sig, "sport": (sports.pop() if len(sports) == 1 else "mixed"),
-                     "title": match_names[0] if len(match_names) == 1 else f"{len(match_names)}场串关", "legs": [{k: v for k, v in l.items() if k not in ("ko", "sig", "_key")} for l in legs],
+        sig_name = tuple(sorted((repr(l["_sig"]) for l in legs))) or (("POST", post["post_id"]),)
+        sig_fx = tuple(sorted((repr(l["_sigfx"]) for l in legs))) if legs and all(l["_sigfx"] for l in legs) else None      # 每一腿都对上了真实比赛才有
+        bets.append({"postId": post["post_id"], "betKey": key, "account": post["account"], "ts": ts, "posted": post["posted_at"], "sig_name": sig_name, "sig_fx": sig_fx,
+                     "sport": (sports.pop() if len(sports) == 1 else "mixed"),
+                     "title": match_names[0] if len(match_names) == 1 else f"{len(match_names)}场串关", "legs": [{k: v for k, v in l.items() if not k.startswith("_") and k != "ko"} for l in legs],
                      "odds": total, "state": state, "stateZh": _ZH.get(state, state), "mult": mult, "source": source, "deleted": bool(post.get("deleted_at"))})
+
+    def lookup(pid: str, key: str, legs: List[Dict[str, Any]]) -> Optional[str]:
+        for k in [key] + sorted({l["_fx"] for l in legs if l["_fx"]}):      # 早期的手动结算记录可能挂在对上比赛后的标识上, 都认
+            if (pid, k) in man:
+                return man[(pid, k)]
+        return None
 
     for pid, post in posts.items():
         legs = [_leg_dict(p) for p in picks.get(pid, [])]
-        for lg, p in zip(legs, picks.get(pid, [])):
-            lg["_key"] = _match_key(p)
         slip_n, slip_odds = _slip_info(post["image_zh"])
         if post["manual_result"]:                                   # 整条帖子手动判定: 这条帖子算一次投注
             finish(post, "POST", legs, slip_odds, post["manual_result"], "post")
             continue
         groups: Dict[str, List[Dict[str, Any]]] = {}
+        fx_first: Dict[str, str] = {}
         for lg in legs:
-            groups.setdefault(lg["_key"], []).append(lg)
+            k = lg["_key"]
+            if lg["_fx"]:                                           # 同一张帖子里中文队名写法不同、但对上了同一场真实比赛的, 并成一组
+                k = fx_first.setdefault(lg["_fx"], k)
+            groups.setdefault(k, []).append(lg)
         if slip_n >= 2 and len(groups) >= 2:                        # 一张投注单里的多场: 串关, 一次投注
-            finish(post, "P", legs, slip_odds, man.get((pid, "P")), "bet" if (pid, "P") in man else "auto")
+            m = lookup(pid, "P", legs)
+            finish(post, "P", legs, slip_odds, m, "bet" if m else "auto")
         else:
             for key, g in groups.items():
-                finish(post, key, g, slip_odds if len(groups) == 1 and slip_n >= 1 else None, man.get((pid, key)), "bet" if (pid, key) in man else "auto")
+                m = lookup(pid, key, g)
+                finish(post, key, g, slip_odds if len(groups) == 1 and slip_n >= 1 else None, m, "bet" if m else "auto")
     bets = _dedupe(bets)
     return [b for b in bets if b["state"] != "late"]                  # 赛后发布的(没被手动结算的)不进榜单
 
 
 def _dedupe(bets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """同一账号对同一场(组)比赛、同样选项的重复投注只留一次: 连续发的重复帖、赛后转发/重发都算重复。
+    "同样"有两种认法, 任一相同就算重复: 中文队名+选项相同; 或者都对上了同一场真实比赛、选项相同(队名写法不一样也能认出来)。
     留哪一条: 有手动结算的优先(别丢掉你已经判过的), 其次最早发的。"""
-    groups: Dict[Tuple[str, Tuple[str, ...]], List[Dict[str, Any]]] = {}
-    for b in bets:
-        groups.setdefault((b["account"], b["sig"]), []).append(b)
-    out = []
-    for g in groups.values():
-        out.append(min(g, key=lambda b: (0 if b["source"] != "auto" else 1, b["posted"])))
-    return out
+    parent = list(range(len(bets)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    seen: Dict[Tuple[str, str, Tuple[str, ...]], int] = {}
+    for i, b in enumerate(bets):
+        for kind, sg in (("n", b["sig_name"]), ("f", b["sig_fx"])):
+            if sg is None:
+                continue
+            k = (b["account"], kind, sg)
+            if k in seen:
+                parent[find(i)] = find(seen[k])
+            else:
+                seen[k] = i
+    comps: Dict[int, List[Dict[str, Any]]] = {}
+    for i, b in enumerate(bets):
+        comps.setdefault(find(i), []).append(b)
+    return [min(g, key=lambda b: (0 if b["source"] != "auto" else 1, b["posted"])) for g in comps.values()]
 
 
 # ---------------------------------------------------------------- 统计
@@ -306,7 +357,7 @@ def account_detail(account: str, days: int = 0, sport: str = "", deleted: bool =
     now = datetime.utcnow()
     rows = [b for b in bets if (not days or b["ts"] >= now - timedelta(days=days)) and (not sport or b["sport"] == sport) and (not deleted or b["deleted"])]
     rows.sort(key=lambda b: b["ts"], reverse=True)
-    return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
+    return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig_name", "sig_fx", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
 
 
 def account_summary(account: Optional[str] = None, stake: float = 100.0) -> Dict[str, Any]:

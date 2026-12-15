@@ -207,11 +207,16 @@ def extract_pending(limit: int = 30) -> Dict[str, int]:
     ensure_tables()
     res = {"posts": 0, "picks": 0, "failed": 0}
     ph = ",".join(["%s"] * len(SKIP_ACCOUNTS))
+    import tweet_feed
+    act = [a for a in tweet_feed.accounts() if a not in SKIP_ACCOUNTS]          # 只处理当前在抓取的账号
+    if not act:
+        return res
+    ph2 = ",".join(["%s"] * len(act))
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute("SELECT post_id, account, posted_at, text_orig, text_zh, image_zh FROM tweet_posts "
-                    f"WHERE is_bet=1 AND translated_at IS NOT NULL AND picks_at IS NULL AND picks_tries<3 AND account NOT IN ({ph}) "
-                    "ORDER BY posted_at DESC LIMIT %s", (*sorted(SKIP_ACCOUNTS), limit))
+                    f"WHERE is_bet=1 AND translated_at IS NOT NULL AND picks_at IS NULL AND picks_tries<3 AND account NOT IN ({ph}) AND account IN ({ph2}) "
+                    "ORDER BY posted_at DESC LIMIT %s", (*sorted(SKIP_ACCOUNTS), *act, limit))
         rows = list(cur.fetchall() or [])
     for r in rows:
         try:
