@@ -41,6 +41,7 @@
             <text class="rk-pill down">最长连输 {{ a.maxLoss }}</text>
             <text class="rk-pill up">最长连赢 {{ a.maxWin }}</text>
             <text v-if="a.needManual" class="rk-pill warn">待结算 {{ a.needManual }}</text>
+            <text v-if="a.pending" class="rk-pill warn">待结果 {{ a.pending }}</text>
             <text v-if="a.del && a.del.n" class="rk-pill delt">已删帖 {{ a.del.n }}(赢{{ a.del.win }} 输{{ a.del.loss }}<text v-if="a.del.wait"> 待{{ a.del.wait }}</text>)</text>
           </view>
         </view>

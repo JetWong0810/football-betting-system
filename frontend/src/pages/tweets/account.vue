@@ -21,6 +21,7 @@
         <text class="ac-pill down">最长连输 {{ st.maxLoss }}</text>
         <text class="ac-pill up">最长连赢 {{ st.maxWin }}</text>
         <text v-if="st.needManual" class="ac-pill warn">待结算 {{ st.needManual }}</text>
+        <text v-if="st.pending" class="ac-pill warn">待结果 {{ st.pending }}</text>
         <text v-if="st.del && st.del.n" class="ac-pill delt">已删帖 {{ st.del.n }}(赢{{ st.del.win }} 输{{ st.del.loss }}<text v-if="st.del.wait"> 待{{ st.del.wait }}</text>)</text>
       </view>
       <view class="ac-tabs">
@@ -56,7 +57,7 @@
             <text class="ac-leg-c" :class="'st-' + l.state">{{ l.stateZh }}</text>
           </view>
           <view class="ac-act">
-            <text class="ac-btn" :class="{ pri: b.state === 'manual' }" @tap="settle(b)">{{ b.state === 'manual' ? '手动结算' : '结算' }}</text>
+            <text class="ac-btn" :class="{ pri: needs(b) }" @tap="settle(b)">{{ needs(b) ? '去结算' : '修改结算' }}</text>
           </view>
         </view>
         <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。被作者删除的帖子照常保留、计入统计并标"已删除";同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定;作废的投注不参与任何统计。</view>
@@ -88,6 +89,7 @@ const PICK_KEYS = [...RES_KEYS, 'void']
 
 const tier = (r) => (r === null || r === undefined ? { c: '#94a3b8' } : r >= 65 ? { c: '#dc2626' } : r >= 50 ? { c: '#d97706' } : { c: '#16a34a' })
 const curText = (c) => (c ? (c.type === 'W' ? '连赢 ' : '连输 ') + c.len : ' -')
+const needs = (b) => b.state === 'manual' || b.state === 'pending'
 const done = (s) => RES_KEYS.includes(s)
 
 async function load() {
@@ -182,6 +184,6 @@ onLoad((q) => {
 .ac-leg-s { font-size: 20rpx; color: #94a3b8; }
 .ac-leg-c { margin-left: auto; font-size: 21rpx; font-weight: 700; color: #94a3b8; &.st-hit, &.st-hhit { color: #dc2626; } &.st-miss, &.st-hmiss { color: #16a34a; } &.st-manual, &.st-pending { color: #b45309; } }
 .ac-act { display: flex; justify-content: flex-end; margin-top: 12rpx; }
-.ac-btn { font-size: 21rpx; font-weight: 600; color: #64748b; padding: 5rpx 20rpx; border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #fff; &.pri { color: #fff; background: #0d9488; border-color: #0d9488; } }
+.ac-btn { font-size: 21rpx; font-weight: 600; color: #64748b; padding: 5rpx 20rpx; border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #fff; &.pri { font-size: 24rpx; font-weight: 700; color: #fff; background: #0d9488; border-color: #0d9488; padding: 8rpx 34rpx; box-shadow: 0 2rpx 8rpx rgba(13, 148, 136, 0.35); } }
 .ac-note { margin-top: 12rpx; padding: 0 6rpx; font-size: 19rpx; color: #94a3b8; line-height: 1.7; }
 </style>
