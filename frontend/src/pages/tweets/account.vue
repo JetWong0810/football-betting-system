@@ -3,27 +3,34 @@
     <view class="ac-top">
       <text class="ac-title">@{{ account }}</text>
       <view v-if="st" class="ac-sum">
-        <view class="ac-cell"><text class="ac-v" :style="{ color: tier(st.d7.rate).c }">{{ st.d7.rate === null ? '-' : st.d7.rate + '%' }}</text><text class="ac-k">7 天命中率</text></view>
-        <view class="ac-cell"><text class="ac-v">{{ st.d30.rate === null ? '-' : st.d30.rate + '%' }}</text><text class="ac-k">30 天</text></view>
-        <view class="ac-cell"><text class="ac-v">{{ st.all.rate === null ? '-' : st.all.rate + '%' }}</text><text class="ac-k">全部 {{ st.all.decided }} 场</text></view>
-        <view class="ac-cell"><text class="ac-v" :class="st.all.profit >= 0 ? 'up' : 'down'">{{ (st.all.profit > 0 ? '+' : '') + st.all.profit }}</text><text class="ac-k">每注{{ st.stake }}盈亏</text></view>
+        <view class="ac-hero" :style="{ '--c': tier(st.d7.rate).c }">
+          <text class="ac-hv">{{ st.d7.rate === null ? '-' : st.d7.rate }}<text v-if="st.d7.rate !== null" class="ac-hp">%</text></text>
+          <text class="ac-hk">7 天命中率</text>
+        </view>
+        <view class="ac-cells">
+          <view class="ac-cell"><text class="ac-v">{{ st.d30.rate === null ? '-' : st.d30.rate + '%' }}</text><text class="ac-k">30 天</text></view>
+          <view class="ac-cell"><text class="ac-v">{{ st.all.rate === null ? '-' : st.all.rate + '%' }}</text><text class="ac-k">全部 {{ st.all.decided }} 场</text></view>
+          <view class="ac-cell"><text class="ac-v" :class="st.all.profit >= 0 ? 'up' : 'down'">{{ (st.all.profit > 0 ? '+' : '') + st.all.profit }}</text><text class="ac-k">每注{{ st.stake }}盈亏</text></view>
+        </view>
       </view>
       <view v-if="st && st.sequence.length" class="ac-seq">
-        <text v-for="(s, k) in st.sequence" :key="k" class="ac-dot" :class="[s.r, { half: s.half }]">{{ SEQ[s.r] }}</text>
+        <text v-for="(s, k) in st.sequence" :key="k" class="ac-dot" :class="[s.r, { half: s.half, last: k === st.sequence.length - 1 }]">{{ SEQ[s.r] }}</text>
       </view>
       <view v-if="st" class="ac-strk">
-        <text class="ac-f">当前 <text class="ac-fb" :class="st.cur && st.cur.type === 'W' ? 'up' : 'down'">{{ curText(st.cur) }}</text></text>
-        <text class="ac-f">最长连输 <text class="ac-fb down">{{ st.maxLoss }}</text></text>
-        <text class="ac-f">最长连赢 <text class="ac-fb up">{{ st.maxWin }}</text></text>
-        <text v-if="st.needManual" class="ac-f warn">待结算 {{ st.needManual }}</text>
-        <text v-if="st.del && st.del.n" class="ac-f delt">已删帖 {{ st.del.n }}(赢 {{ st.del.win }} 输 {{ st.del.loss }}<text v-if="st.del.wait"> 待 {{ st.del.wait }}</text>)</text>
+        <text class="ac-pill" :class="st.cur && st.cur.type === 'W' ? 'up' : 'down'">当前{{ curText(st.cur) }}</text>
+        <text class="ac-pill down">最长连输 {{ st.maxLoss }}</text>
+        <text class="ac-pill up">最长连赢 {{ st.maxWin }}</text>
+        <text v-if="st.needManual" class="ac-pill warn">待结算 {{ st.needManual }}</text>
+        <text v-if="st.del && st.del.n" class="ac-pill delt">已删帖 {{ st.del.n }}(赢{{ st.del.win }} 输{{ st.del.loss }}<text v-if="st.del.wait"> 待{{ st.del.wait }}</text>)</text>
       </view>
       <view class="ac-tabs">
-        <text v-for="t in RANGES" :key="t.d" class="ac-tab" :class="{ on: days === t.d }" @tap="setDays(t.d)">{{ t.n }}</text>
-        <text class="ac-gap"></text>
-        <text v-for="t in SPORTS" :key="t.s" class="ac-tab" :class="{ on: sport === t.s }" @tap="setSport(t.s)">{{ t.n }}</text>
-        <text class="ac-gap"></text>
-        <text class="ac-tab" :class="{ on: onlyDel }" @tap="toggleDel">只看已删除</text>
+        <view class="ac-seg">
+          <text v-for="t in RANGES" :key="t.d" class="ac-tab" :class="{ on: days === t.d }" @tap="setDays(t.d)">{{ t.n }}</text>
+        </view>
+        <view class="ac-seg">
+          <text v-for="t in SPORTS" :key="t.s" class="ac-tab" :class="{ on: sport === t.s }" @tap="setSport(t.s)">{{ t.n }}</text>
+        </view>
+        <text class="ac-chk" :class="{ on: onlyDel }" @tap="toggleDel">已删除</text>
       </view>
     </view>
 
@@ -80,7 +87,7 @@ const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss']
 const PICK_KEYS = [...RES_KEYS, 'void']
 
 const tier = (r) => (r === null || r === undefined ? { c: '#94a3b8' } : r >= 65 ? { c: '#dc2626' } : r >= 50 ? { c: '#d97706' } : { c: '#16a34a' })
-const curText = (c) => (c ? (c.type === 'W' ? '连赢 ' : '连输 ') + c.len : '-')
+const curText = (c) => (c ? (c.type === 'W' ? '连赢 ' : '连输 ') + c.len : ' -')
 const done = (s) => RES_KEYS.includes(s)
 
 async function load() {
@@ -127,47 +134,54 @@ onLoad((q) => {
 </script>
 
 <style lang="scss" scoped>
-.ac-page { display: flex; flex-direction: column; height: calc(100vh - var(--window-top, 0px) - var(--window-bottom, 0px)); background: #f0fdf9; }
-.ac-top { flex-shrink: 0; background: #fff; border-bottom: 1rpx solid #e2e8f0; padding: 16rpx 24rpx 14rpx; }
-.ac-title { display: block; font-size: 32rpx; font-weight: 700; color: #0f172a; }
-.ac-sum { display: flex; margin-top: 12rpx; padding: 12rpx 0; background: #f8fafc; border-radius: 6rpx; }
-.ac-cell { flex: 1; display: flex; flex-direction: column; align-items: center; }
-.ac-v { font-size: 30rpx; font-weight: 700; color: #0f172a; &.up { color: #dc2626; } &.down { color: #16a34a; } }
-.ac-k { font-size: 18rpx; color: #94a3b8; margin-top: 2rpx; }
-.ac-seq { display: flex; flex-wrap: wrap; gap: 6rpx; margin-top: 12rpx; }
-.ac-dot { width: 38rpx; height: 38rpx; line-height: 38rpx; text-align: center; border-radius: 6rpx; font-size: 19rpx; font-weight: 700; color: #fff;
-  &.W { background: #dc2626; } &.L { background: #16a34a; } &.P { background: #94a3b8; }
-  &.half { border: 2rpx dashed #fff; box-shadow: 0 0 0 2rpx currentColor; opacity: 0.8; } }
-.ac-strk { display: flex; flex-wrap: wrap; gap: 6rpx 24rpx; margin-top: 10rpx; }
-.ac-f { font-size: 21rpx; color: #64748b; &.warn { color: #b45309; font-weight: 600; } &.delt { color: #dc2626; font-weight: 600; } }
-.ac-fb { font-weight: 700; &.up { color: #dc2626; } &.down { color: #16a34a; } }
-.ac-tabs { display: flex; align-items: center; gap: 8rpx; margin-top: 12rpx; }
-.ac-gap { width: 16rpx; }
-.ac-tab { font-size: 22rpx; color: #475569; padding: 6rpx 18rpx; border-radius: 6rpx; background: #f1f5f9; border: 1rpx solid transparent; &.on { color: #0f766e; background: #f0fdfa; border-color: #5eead4; font-weight: 600; } }
+.ac-page { display: flex; flex-direction: column; height: calc(100vh - var(--window-top, 0px) - var(--window-bottom, 0px)); background: #f5f7f9; }
+.ac-top { flex-shrink: 0; background: #fff; padding: 20rpx 28rpx 18rpx; box-shadow: 0 1rpx 0 rgba(15, 23, 42, 0.06); }
+.ac-title { display: block; font-size: 34rpx; font-weight: 800; color: #0f172a; }
+.ac-sum { display: flex; align-items: center; margin-top: 20rpx; }
+.ac-hero { width: 220rpx; flex-shrink: 0; display: flex; flex-direction: column; }
+.ac-hv { font-size: 60rpx; font-weight: 800; line-height: 1; color: var(--c); letter-spacing: -1rpx; }
+.ac-hp { font-size: 26rpx; font-weight: 700; margin-left: 2rpx; }
+.ac-hk { font-size: 19rpx; color: #94a3b8; margin-top: 10rpx; }
+.ac-cells { flex: 1; display: flex; border-left: 1rpx solid #eef2f6; }
+.ac-cell { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.ac-v { font-size: 28rpx; font-weight: 700; color: #1e293b; &.up { color: #dc2626; } &.down { color: #16a34a; } }
+.ac-k { font-size: 18rpx; color: #94a3b8; margin-top: 8rpx; white-space: nowrap; }
+.ac-seq { display: flex; flex-wrap: wrap; gap: 8rpx; margin-top: 22rpx; }
+.ac-dot { width: 34rpx; height: 34rpx; line-height: 34rpx; text-align: center; border-radius: 6rpx; font-size: 19rpx; font-weight: 700; box-sizing: border-box;
+  &.W { color: #dc2626; background: #fef2f2; } &.L { color: #16a34a; background: #f0fdf4; } &.P { color: #64748b; background: #f1f5f9; }
+  &.last.W { color: #fff; background: #dc2626; } &.last.L { color: #fff; background: #16a34a; } &.last.P { color: #fff; background: #94a3b8; }
+  &.half { border: 2rpx dashed currentColor; line-height: 30rpx; } }
+.ac-strk { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 18rpx; }
+.ac-pill { font-size: 20rpx; font-weight: 600; color: #64748b; background: #f8fafc; border-radius: 6rpx; padding: 4rpx 14rpx;
+  &.up { color: #dc2626; background: #fef2f2; } &.down { color: #16a34a; background: #f0fdf4; }
+  &.warn { color: #b45309; background: #fffbeb; } &.delt { color: #dc2626; background: #fff; border: 1rpx solid #fecaca; } }
+.ac-tabs { display: flex; align-items: center; gap: 16rpx; margin-top: 22rpx; }
+.ac-seg { display: flex; background: #f1f5f9; border-radius: 6rpx; padding: 4rpx; flex-shrink: 0; }
+.ac-tab { font-size: 22rpx; color: #64748b; padding: 6rpx 20rpx; border-radius: 6rpx; white-space: nowrap; &.on { color: #0f766e; background: #fff; font-weight: 700; box-shadow: 0 1rpx 4rpx rgba(15, 23, 42, 0.1); } }
+.ac-chk { margin-left: auto; font-size: 22rpx; color: #64748b; padding: 10rpx 20rpx; border-radius: 6rpx; border: 1rpx solid #e2e8f0; white-space: nowrap; flex-shrink: 0; &.on { color: #dc2626; background: #fef2f2; border-color: #fecaca; font-weight: 700; } }
+
 .ac-list { flex: 1; min-height: 0; }
-.ac-inner { padding: 14rpx 24rpx 60rpx; }
+.ac-inner { padding: 20rpx 24rpx 60rpx; }
 .ac-state { text-align: center; color: #94a3b8; font-size: 24rpx; padding: 60rpx 0; }
-.ac-card.void { opacity: 0.6; }
-.ac-card.gone { border-color: #fecaca; background: #fffafa; }
-.ac-card { background: #fff; border: 1rpx solid #e2e8f0; border-radius: 6rpx; padding: 18rpx 22rpx 14rpx; margin-bottom: 14rpx; &.warn { border-color: #fde68a; background: #fffdf5; } }
+.ac-card { background: #fff; border-radius: 6rpx; border-left: 6rpx solid #e2e8f0; padding: 22rpx 24rpx 18rpx 22rpx; margin-bottom: 18rpx; box-shadow: 0 2rpx 12rpx rgba(15, 23, 42, 0.05);
+  &.warn { border-left-color: #f59e0b; } &.gone { border-left-color: #fca5a5; background: #fffafa; } &.void { opacity: 0.55; } }
 .ac-row1 { display: flex; align-items: center; gap: 10rpx; }
 .ac-time { font-size: 21rpx; color: #94a3b8; margin-right: auto; }
-.ac-tag { font-size: 18rpx; padding: 0 10rpx; border-radius: 6rpx; color: #0f766e; background: #f0fdfa; border: 1rpx solid #99f6e4; &.man { color: #475569; background: #f1f5f9; border-color: #e2e8f0; } &.del { color: #dc2626; background: #fff; border-color: #fca5a5; } }
-.ac-chip { font-size: 22rpx; font-weight: 700; padding: 4rpx 16rpx; border-radius: 6rpx; color: #64748b; background: #f1f5f9;
-  &.st-hit, &.st-hhit { color: #dc2626; background: #fee2e2; }
-  &.st-miss, &.st-hmiss { color: #16a34a; background: #dcfce7; }
+.ac-tag { font-size: 18rpx; padding: 2rpx 10rpx; border-radius: 6rpx; color: #0f766e; background: #f0fdfa; &.man { color: #64748b; background: #f1f5f9; } &.del { color: #dc2626; background: #fef2f2; } }
+.ac-chip { font-size: 22rpx; font-weight: 700; padding: 4rpx 18rpx; border-radius: 6rpx; color: #64748b; background: #f1f5f9;
+  &.st-hit, &.st-hhit { color: #dc2626; background: #fef2f2; }
+  &.st-miss, &.st-hmiss { color: #16a34a; background: #f0fdf4; }
   &.st-push { color: #475569; background: #e2e8f0; }
-  &.st-pending { color: #b45309; background: #fffbeb; border: 1rpx solid #fde68a; }
-  &.st-manual { color: #b45309; background: #fef3c7; }
+  &.st-pending, &.st-manual { color: #b45309; background: #fffbeb; }
   &.st-void { color: #94a3b8; background: #f1f5f9; text-decoration: line-through; } }
-.ac-name { display: block; margin-top: 8rpx; font-size: 28rpx; font-weight: 700; color: #0f172a; }
+.ac-name { display: block; margin-top: 12rpx; font-size: 29rpx; font-weight: 700; color: #0f172a; }
 .ac-odds { font-size: 23rpx; font-weight: 600; color: #b45309; }
-.ac-leg { display: flex; align-items: center; flex-wrap: wrap; gap: 4rpx 12rpx; margin-top: 8rpx; padding: 8rpx 12rpx; background: #f8fafc; border-radius: 6rpx; }
+.ac-leg { display: flex; align-items: center; flex-wrap: wrap; gap: 4rpx 14rpx; margin-top: 12rpx; padding: 12rpx 16rpx; background: #f8fafc; border-radius: 6rpx; }
 .ac-leg-m { font-size: 21rpx; color: #64748b; }
-.ac-leg-t { font-size: 25rpx; font-weight: 600; color: #0f172a; }
-.ac-leg-s { font-size: 20rpx; color: #64748b; }
-.ac-leg-c { margin-left: auto; font-size: 20rpx; font-weight: 700; color: #94a3b8; &.st-hit, &.st-hhit { color: #dc2626; } &.st-miss, &.st-hmiss { color: #16a34a; } &.st-manual, &.st-pending { color: #b45309; } }
-.ac-act { display: flex; justify-content: flex-end; margin-top: 10rpx; }
-.ac-btn { font-size: 21rpx; font-weight: 600; color: #0f766e; padding: 4rpx 18rpx; border-radius: 6rpx; border: 1rpx solid #99f6e4; background: #f0fdfa; &.pri { color: #fff; background: #0d9488; border-color: #0d9488; } }
-.ac-note { margin-top: 8rpx; font-size: 19rpx; color: #94a3b8; line-height: 1.6; }
+.ac-leg-t { font-size: 25rpx; font-weight: 600; color: #1e293b; }
+.ac-leg-s { font-size: 20rpx; color: #94a3b8; }
+.ac-leg-c { margin-left: auto; font-size: 21rpx; font-weight: 700; color: #94a3b8; &.st-hit, &.st-hhit { color: #dc2626; } &.st-miss, &.st-hmiss { color: #16a34a; } &.st-manual, &.st-pending { color: #b45309; } }
+.ac-act { display: flex; justify-content: flex-end; margin-top: 12rpx; }
+.ac-btn { font-size: 21rpx; font-weight: 600; color: #64748b; padding: 5rpx 20rpx; border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #fff; &.pri { color: #fff; background: #0d9488; border-color: #0d9488; } }
+.ac-note { margin-top: 12rpx; padding: 0 6rpx; font-size: 19rpx; color: #94a3b8; line-height: 1.7; }
 </style>
