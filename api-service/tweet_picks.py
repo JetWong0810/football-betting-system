@@ -52,6 +52,7 @@ DDL = """CREATE TABLE IF NOT EXISTS tweet_picks (
   side VARCHAR(8) DEFAULT NULL,
   line DECIMAL(7,2) DEFAULT NULL COMMENT '总分线; 让球为主队让球(负=主让)',
   odds DECIMAL(7,3) DEFAULT NULL,
+  play_desc VARCHAR(200) DEFAULT NULL COMMENT '系统判不了的玩法的中文说明(模型写的一句话)',
   status VARCHAR(12) NOT NULL DEFAULT 'new' COMMENT 'new/matched/unsupported/unmatched',
   tries TINYINT NOT NULL DEFAULT 0,
   fixture_src VARCHAR(8) DEFAULT NULL,
@@ -85,6 +86,9 @@ def ensure_tables() -> None:
     with get_db() as conn:
         cur = conn.cursor()
         cur.execute(DDL)
+        cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_picks' AND column_name='play_desc'")
+        if not (cur.fetchone() or {}).get("n"):
+            cur.execute("ALTER TABLE tweet_picks ADD COLUMN play_desc VARCHAR(200) NULL COMMENT '系统判不了的玩法的中文说明(模型写的一句话)' AFTER odds")
         for col, ddl in (("picks_at", "DATETIME NULL COMMENT '推荐项抽取完成时间(UTC)'"), ("picks_tries", "TINYINT NOT NULL DEFAULT 0")):
             cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name=%s", (col,))
             if not (cur.fetchone() or {}).get("n"):
@@ -106,7 +110,8 @@ SYSTEM = """你是体育投注推荐的整理员。输入是一个推特帖子�
  "period": "full"(全场) 或 "h1"(上半场/半场);
  "side": 大小球填 "over"/"under"; 让球和胜平负填 "home"/"away"(胜平负还有 "draw"); 双方进球填 "yes"/"no",
  "line": 数字或 null(大小球是总分线; 让球是你选的那一边球队拿到的让球数, 例如选客队 +3.5 写 3.5, 选主队 -1.5 写 -1.5; 胜平负为 null),
- "odds": 小数赔率数字或 null}
+ "odds": 小数赔率数字或 null,
+ "desc": market 为 "other" 时, 用一句中文(不超过 30 字)写清楚具体玩法和选项, 例如 "贝西克塔斯胜 + 2球以上 + 6角球以上"、"球员洛佩斯三分 3+"、"第一节大 55.5"、"比分 2-1"; 其他 market 填 null}
 规则:
 1. 一张投注单里的每一场(leg)各算一个推荐项; 文字里点名的每一场比赛各算一个。同一场同一玩法同一方向只写一次。
 2. 主客队按帖子/票面的顺序: 写在前面的是主队, "A - B" "A vs B" 中 A 是主队。
@@ -193,7 +198,8 @@ def parse_picks(raw: str) -> Optional[List[Dict[str, Any]]]:
                     "home_en": str(x.get("home_en") or "")[:80], "away_en": str(x.get("away_en") or "")[:80],
                     "kickoff": (str(x.get("kickoff"))[:16] if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}", str(x.get("kickoff") or "")) else None),
                     "market": market, "scope": scope if market == "total" else "match", "period": period, "side": side, "line": line,
-                    "odds": (_num(x.get("odds")) if (_num(x.get("odds")) or 0) > 1 else None), "supported": ok})
+                    "odds": (_num(x.get("odds")) if (_num(x.get("odds")) or 0) > 1 else None), "supported": ok,
+                    "desc": (str(x.get("desc") or "").strip()[:200] or None) if not ok else None})
     return out
 
 
@@ -221,10 +227,10 @@ def extract_pending(limit: int = 30) -> Dict[str, int]:
                 continue
             for i, p in enumerate(picks):
                 cur.execute(
-                    "INSERT IGNORE INTO tweet_picks (post_id, account, idx, sport, league, home, away, home_en, away_en, kickoff_hint, market, scope, period, side, line, odds, status, result) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    "INSERT IGNORE INTO tweet_picks (post_id, account, idx, sport, league, home, away, home_en, away_en, kickoff_hint, market, scope, period, side, line, odds, play_desc, status, result) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (r["post_id"], r["account"], i, p["sport"], p["league"], p["home"], p["away"], p["home_en"], p["away_en"], p["kickoff"], p["market"], p["scope"],
-                     p["period"], p["side"], p["line"], p["odds"], "new" if p["supported"] else "unsupported", "pending" if p["supported"] else "void"))
+                     p["period"], p["side"], p["line"], p["odds"], p["desc"], "new" if p["supported"] else "unsupported", "pending" if p["supported"] else "void"))
             cur.execute("UPDATE tweet_posts SET picks_at=UTC_TIMESTAMP() WHERE post_id=%s", (r["post_id"],))
             res["posts"] += 1
             res["picks"] += len(picks)
@@ -503,9 +509,51 @@ def settle_pending(limit: int = 60) -> Dict[str, int]:
     return res
 
 
+DESC_SYSTEM = """你是体育投注推荐的整理员。输入是一个推特帖子译成中文的内容(发帖时间、正文、图片识别结果和投注单), 以及这个帖子里若干个"系统判不了的玩法"的推荐(给出序号、比赛、赔率)。
+用一句中文(不超过 30 字)写清楚每个推荐的具体玩法和选项, 例如 "贝西克塔斯胜 + 2球以上 + 6角球以上"、"球员洛佩斯三分 3+"、"第一节大 55.5"、"比分 2-1"。看不出具体玩法的写 null, 不要猜。
+输出严格的 JSON: {"descs": {"序号": "说明或null", ...}}"""
+
+
+def describe_pending(limit: int = 25) -> Dict[str, int]:
+    """给"其他玩法"补上具体玩法说明(新帖抽取时已带, 这里补旧的和漏掉的)。每个帖子调一次模型; 没说明也记成空串, 不反复重试。"""
+    ensure_tables()
+    res = {"posts": 0, "described": 0}
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT DISTINCT t.post_id FROM tweet_picks t WHERE t.status='unsupported' AND t.play_desc IS NULL LIMIT %s", (limit,))
+        pids = [r["post_id"] for r in (cur.fetchall() or [])]
+    for pid in pids:
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT post_id, account, posted_at, text_orig, text_zh, image_zh FROM tweet_posts WHERE post_id=%s", (pid,))
+            post = cur.fetchone()
+            cur.execute("SELECT id, home, away, odds FROM tweet_picks WHERE post_id=%s AND status='unsupported' AND play_desc IS NULL ORDER BY idx", (pid,))
+            rows = list(cur.fetchall() or [])
+        if not post or not rows:
+            continue
+        lines = [f"序号 {r['id']}: {r['home']} vs {r['away']}" + (f", 赔率 {float(r['odds']):g}" if r["odds"] else "") for r in rows]
+        descs: Dict[str, Any] = {}
+        try:
+            m = re.search(r"\{.*\}", _llm(DESC_SYSTEM, build_input(post) + "\n\n需要说明的推荐:\n" + "\n".join(lines)), re.S)
+            d = json.loads(m.group(0)).get("descs") if m else None
+            descs = d if isinstance(d, dict) else {}
+        except Exception as e:  # noqa: BLE001
+            logger.info("玩法说明失败 %s: %s", pid, e)
+            continue
+        with get_db() as conn:
+            cur = conn.cursor()
+            for r in rows:
+                v = descs.get(str(r["id"]))
+                txt = (str(v).strip()[:200] if v else "")
+                cur.execute("UPDATE tweet_picks SET play_desc=%s WHERE id=%s", (txt, r["id"]))
+                res["described"] += 1 if txt else 0
+        res["posts"] += 1
+    return res
+
+
 def process() -> Dict[str, Any]:
     out: Dict[str, Any] = {}
-    for name, fn in (("extract", extract_pending), ("match", match_pending), ("settle", settle_pending)):
+    for name, fn in (("extract", extract_pending), ("describe", describe_pending), ("match", match_pending), ("settle", settle_pending)):
         try:
             out[name] = fn()
         except Exception:  # noqa: BLE001
@@ -557,7 +605,7 @@ def picks_for(post_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
             state = "matching"
         sc = p["score_h1"] if p["period"] == "h1" else p["score_full"]
         out.setdefault(p["post_id"], []).append({
-            "match": f"{p['home']} vs {p['away']}" if p["home"] or p["away"] else "", "text": pick_text(p) if supported else "其他玩法", "odds": float(p["odds"]) if p["odds"] else None,
+            "match": f"{p['home']} vs {p['away']}" if p["home"] or p["away"] else "", "text": pick_text(p) if supported else (p.get("play_desc") or "其他玩法"), "odds": float(p["odds"]) if p["odds"] else None,
             "state": state, "stateZh": {"unsupported": "无法判定", "unmatched": "没对上比赛", "late": "赛后发布", "matching": "核对比赛中"}.get(state) or _RES_ZH.get(state, state),
             "score": sc, "sport": p["sport"]})
     return out

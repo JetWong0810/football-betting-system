@@ -167,8 +167,9 @@ def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
     sc = p["score_h1"] if p["period"] == "h1" else p["score_full"]
     st = _leg_state(p)
     line = None if p["line"] is None else float(p["line"])
-    sig = (_match_key(p), p["market"], p["scope"], p["period"], p["side"], line) if p["status"] != "unsupported" else (_match_key(p), "other", _num(p["odds"]))
-    return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else "其他玩法", "odds": _num(p["odds"]),
+    desc = (p.get("play_desc") or "").strip()
+    sig = (_match_key(p), p["market"], p["scope"], p["period"], p["side"], line) if p["status"] != "unsupported" else (_match_key(p), "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))   # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
+    return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _num(p["odds"]),
             "score": sc, "state": st, "stateZh": _ZH.get(st, st), "sport": p["sport"], "ko": p["kickoff"], "sig": sig}
 
 
