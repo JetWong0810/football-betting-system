@@ -330,6 +330,61 @@ def _espn_day(day: str) -> List[Dict[str, Any]]:
     return list(out.values())
 
 
+_euro_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+
+def _euro_season(code: str, season: str) -> List[Dict[str, Any]]:
+    """欧洲篮球联赛官方接口(免费、不要 key): 整个赛季的比赛, 缓存 30 分钟。code: E=欧洲篮球联赛, U=欧洲杯。"""
+    key = f"{code}:{season}"
+    with _lock:
+        c = _euro_cache.get(key)
+        if c and time.time() - c[0] < 1800:
+            return c[1]
+    out: List[Dict[str, Any]] = []
+    off = 0
+    while off < 1000:
+        r = httpx.get(f"https://api-live.euroleague.net/v2/competitions/{code}/seasons/{season}/games", params={"limit": 200, "offset": off},
+                      headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"}, timeout=30)
+        if r.status_code != 200:
+            break
+        data = r.json().get("data") or []
+        for g in data:
+            ko = _dt(g.get("utcDate") or "")
+            lo, ro = g.get("local") or {}, g.get("road") or {}
+            if not ko:
+                continue
+
+            def tot(t: Dict[str, Any]) -> Optional[int]:
+                return t.get("score") if g.get("played") and isinstance(t.get("score"), int) else None
+
+            def half(t: Dict[str, Any]) -> Optional[int]:
+                pt = t.get("partials") or {}
+                return pt.get("partials1", 0) + pt.get("partials2", 0) if g.get("played") else None
+            out.append({"src": "euro", "id": int(g.get("gameCode") or 0) + (100000 if code == "U" else 0), "kickoff": ko, "league": "euroleague" if code == "E" else "eurocup",
+                        "home": (lo.get("club") or {}).get("name") or "", "away": (ro.get("club") or {}).get("name") or "",
+                        "status": "FT" if g.get("played") else "NS", "full": (tot(lo), tot(ro)), "h1": (half(lo), half(ro))})
+        if len(data) < 200:
+            break
+        off += 200
+    with _lock:
+        _euro_cache[key] = (time.time(), out)
+    return out
+
+
+def _euro_day(day: str) -> List[Dict[str, Any]]:
+    d0 = date.fromisoformat(day)
+    lo = datetime(d0.year, d0.month, d0.day)
+    hi = lo + timedelta(days=1)
+    yr = d0.year if d0.month >= 7 else d0.year - 1
+    out: List[Dict[str, Any]] = []
+    for code in ("E", "U"):
+        try:
+            out += [g for g in _euro_season(code, f"{code}{yr}") if lo <= g["kickoff"] < hi]
+        except Exception as e:  # noqa: BLE001
+            logger.info("欧洲篮球官方接口失败 %s: %s", code, type(e).__name__)
+    return out
+
+
 def _fixtures(sport: str, day: str) -> List[Dict[str, Any]]:
     """某一天(UTC 日期)该项目的全部比赛, 统一成同一种结构。已结束很久的日期缓存 6 小时, 近两天缓存 20 分钟。"""
     ck = (sport, day)
@@ -351,7 +406,7 @@ def _fixtures(sport: str, day: str) -> List[Dict[str, Any]]:
         try:
             games = _get("https://v1.basketball.api-sports.io/games", {"date": day}).get("response") or []
         except PlanLimit:                                          # 免费档查不了的历史日期: 换 ESPN
-            fb = _espn_day(day)
+            fb = _espn_day(day) + _euro_day(day)
             if not fb:
                 raise
             with _lock:
@@ -465,7 +520,8 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
         rows = list(cur.fetchall() or [])
     for p in rows:
         try:
-            extend = p["tries"] >= 1
+            # 历史篮球只能靠 ESPN, 且不会再重试, 所以第一次就把前后一天一起查(帖子里写的开赛时间常有几小时的误差, 会跨 UTC 日期)
+            extend = p["tries"] >= 1 or (p["sport"] == "basketball" and (date.today() - p["posted_at"].date()).days > 2)
             fallback = False
             fixtures: List[Dict[str, Any]] = []
             limited = False
