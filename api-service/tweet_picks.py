@@ -89,6 +89,9 @@ def ensure_tables() -> None:
         cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_picks' AND column_name='play_desc'")
         if not (cur.fetchone() or {}).get("n"):
             cur.execute("ALTER TABLE tweet_picks ADD COLUMN play_desc VARCHAR(200) NULL COMMENT '系统判不了的玩法的中文说明(模型写的一句话)' AFTER odds")
+        cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_picks' AND column_name='combo_json'")
+        if not (cur.fetchone() or {}).get("n"):
+            cur.execute("ALTER TABLE tweet_picks ADD COLUMN combo_json TEXT NULL COMMENT '组合玩法/角球的结构化条件(JSON 数组), 空串=不能拆成可判定的条件' AFTER play_desc")
         for col, ddl in (("picks_at", "DATETIME NULL COMMENT '推荐项抽取完成时间(UTC)'"), ("picks_tries", "TINYINT NOT NULL DEFAULT 0")):
             cur.execute("SELECT COUNT(*) n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tweet_posts' AND column_name=%s", (col,))
             if not (cur.fetchone() or {}).get("n"):
@@ -277,6 +280,56 @@ def _dt(s: str) -> Optional[datetime]:
         return None
 
 
+ESPN_LEAGUES = ("nba", "nbl", "euroleague")
+
+
+def _espn_day(day: str) -> List[Dict[str, Any]]:
+    """api-sports 篮球免费档查不了的历史日期, 用 ESPN 公开数据(NBA/澳大利亚NBL/欧洲篮球联赛)兜底。ESPN 按美东日期分, 所以取前一天和当天, 再按 UTC 日期筛。"""
+    d0 = date.fromisoformat(day)
+    lo = datetime(d0.year, d0.month, d0.day)
+    hi = lo + timedelta(days=1)
+    out: Dict[str, Dict[str, Any]] = {}
+    for lg in ESPN_LEAGUES:
+        for dd in (d0 - timedelta(days=1), d0):
+            try:
+                r = httpx.get(f"https://site.api.espn.com/apis/site/v2/sports/basketball/{lg}/scoreboard", params={"dates": dd.strftime("%Y%m%d")},
+                              headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+                if r.status_code != 200:
+                    continue
+                events = r.json().get("events") or []
+            except Exception as e:  # noqa: BLE001
+                logger.info("ESPN %s %s 失败: %s", lg, dd, type(e).__name__)
+                continue
+            for e in events:
+                try:
+                    comp = (e.get("competitions") or [{}])[0]
+                    ko = _dt(e.get("date") or comp.get("date") or "")
+                    if not ko or not (lo <= ko < hi):
+                        continue
+                    cs = {c.get("homeAway"): c for c in comp.get("competitors") or []}
+                    if "home" not in cs or "away" not in cs:
+                        continue
+                    st = (e.get("status") or {}).get("type") or {}
+                    name = st.get("name") or ""
+                    short = "FT" if st.get("completed") else ("PST" if "POSTPONED" in name else "CANC" if "CANCEL" in name else "NS")
+
+                    def tot(c: Dict[str, Any]) -> Optional[int]:
+                        try:
+                            return int(float(c.get("score")))
+                        except (TypeError, ValueError):
+                            return None
+
+                    def half(c: Dict[str, Any]) -> Optional[int]:
+                        ls = [x.get("value") for x in (c.get("linescores") or [])][:2]
+                        return int(sum(ls)) if len(ls) == 2 and all(v is not None for v in ls) else None
+                    h, a = cs["home"], cs["away"]
+                    out[str(e["id"])] = {"src": "espn", "id": int(e["id"]), "kickoff": ko, "league": lg, "home": (h.get("team") or {}).get("displayName") or "",
+                                         "away": (a.get("team") or {}).get("displayName") or "", "status": short, "full": (tot(h), tot(a)), "h1": (half(h), half(a))}
+                except Exception:  # noqa: BLE001
+                    continue
+    return list(out.values())
+
+
 def _fixtures(sport: str, day: str) -> List[Dict[str, Any]]:
     """某一天(UTC 日期)该项目的全部比赛, 统一成同一种结构。已结束很久的日期缓存 6 小时, 近两天缓存 20 分钟。"""
     ck = (sport, day)
@@ -295,7 +348,16 @@ def _fixtures(sport: str, day: str) -> List[Dict[str, Any]]:
                         "full": ((sc.get("fulltime") or {}).get("home"), (sc.get("fulltime") or {}).get("away")),
                         "h1": ((sc.get("halftime") or {}).get("home"), (sc.get("halftime") or {}).get("away"))})
     else:
-        for g in _get("https://v1.basketball.api-sports.io/games", {"date": day}).get("response") or []:
+        try:
+            games = _get("https://v1.basketball.api-sports.io/games", {"date": day}).get("response") or []
+        except PlanLimit:                                          # 免费档查不了的历史日期: 换 ESPN
+            fb = _espn_day(day)
+            if not fb:
+                raise
+            with _lock:
+                _cache[ck] = (time.time(), fb)
+            return fb
+        for g in games:
             s = g.get("scores") or {}
             h, a = s.get("home") or {}, s.get("away") or {}
 
@@ -404,6 +466,7 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
     for p in rows:
         try:
             extend = p["tries"] >= 1
+            fallback = False
             fixtures: List[Dict[str, Any]] = []
             limited = False
             for d in _days_for(p, p["posted_at"], extend):
@@ -419,6 +482,7 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
                         conn.cursor().execute("UPDATE tweet_picks SET status='unmatched', result='void' WHERE id=%s", (p["id"],))
                 res["unmatched"] += 1
                 continue
+            fallback = any(f.get("src") == "espn" for f in fixtures)    # 历史日期只能靠 ESPN 兜底, 对不上就不用反复重试(重试也不会多出比赛)
             ranked = _best(p, fixtures)
             hit = ranked[0] if ranked else None
             fx, swapped = None, False
@@ -446,7 +510,7 @@ def match_pending(limit: int = 40) -> Dict[str, int]:
                     cur.execute("UPDATE tweet_picks SET status='matched', fixture_src=%s, fixture_id=%s, fx_league=%s, fx_home=%s, fx_away=%s, swapped=%s, kickoff=%s, pre_match=%s, next_check=%s WHERE id=%s",
                                 (fx["src"], fx["id"], fx["league"][:80], fx["home"][:80], fx["away"][:80], 1 if swapped else 0, ko, pre, (ko + timedelta(minutes=wait)) if ko else None, p["id"]))
                 res["matched"] += 1
-            elif p["tries"] + 1 >= MAX_MATCH_TRIES:
+            elif p["tries"] + 1 >= MAX_MATCH_TRIES or fallback:
                 if p["status"] == "unsupported":
                     cur.execute("UPDATE tweet_picks SET tries=tries+1 WHERE id=%s", (p["id"],))
                 else:
@@ -466,6 +530,67 @@ def _scores(p: Dict[str, Any], fx: Dict[str, Any]) -> Optional[Tuple[int, int]]:
     return (a, h) if p["swapped"] else (h, a)
 
 
+def _period_scores(p: Dict[str, Any], fx: Dict[str, Any], period: str) -> Optional[Tuple[int, int]]:
+    h, a = fx["h1"] if period == "h1" else fx["full"]
+    if h is None or a is None:
+        return None
+    return (a, h) if p["swapped"] else (h, a)
+
+
+def _corners(p: Dict[str, Any], fx: Dict[str, Any]) -> Optional[Tuple[int, int]]:
+    """全场角球数(按推荐里的主客队顺序)。只有足球(api-football)有, 取不到返回 None。"""
+    if p["sport"] != "football" or fx.get("src") != "af":
+        return None
+    d = _get("https://v3.football.api-sports.io/fixtures/statistics", {"fixture": fx["id"]})
+    vals: Dict[str, Optional[int]] = {}
+    for t in d.get("response") or []:
+        n = next((x.get("value") for x in t.get("statistics") or [] if x.get("type") == "Corner Kicks"), None)
+        vals[(t.get("team") or {}).get("name") or ""] = n if isinstance(n, int) else None
+    h, a = vals.get(fx["home"]), vals.get(fx["away"])
+    if h is None or a is None:
+        return None
+    return (a, h) if p["swapped"] else (h, a)
+
+
+def settle_combo(p: Dict[str, Any], fx: Dict[str, Any]) -> str:
+    """组合玩法(每个条件都要中才算中) / 角球。四分之一盘的赢半、输半在组合里当作赢、输。"""
+    try:
+        legs = json.loads(p.get("combo_json") or "[]")
+    except json.JSONDecodeError:
+        return "void"
+    if not legs:
+        return "void"
+    rs: List[str] = []
+    for lg in legs:
+        k, per, side = lg.get("kind"), lg.get("period") or "full", lg.get("side")
+        line = _num(lg.get("line"))
+        if k == "corners":
+            cs = _corners(p, fx)
+            if cs is None:
+                return "void"
+            r = settle_pick("ou", line, side, cs[0] + cs[1], 0)
+        else:
+            sc = _period_scores(p, fx, per)
+            if sc is None:
+                return "void"
+            hs, as_ = sc
+            if k == "1x2":
+                r = settle_pick("spf", None, side, hs, as_)
+            elif k == "total":
+                sp = lg.get("scope") or "match"
+                r = settle_pick("ou", line, side, hs + as_ if sp == "match" else (hs if sp == "home" else as_), 0)
+            elif k == "btts":
+                r = "hit" if (hs > 0 and as_ > 0) == (side == "yes") else "miss"
+            else:
+                return "void"
+        rs.append({"hhit": "hit", "hmiss": "miss"}.get(r, r))
+    if "miss" in rs:
+        return "miss"
+    if all(r == "push" for r in rs):
+        return "push"
+    return "hit"
+
+
 def settle_one(p: Dict[str, Any], fx: Dict[str, Any]) -> Optional[str]:
     """返回结果; None 表示比赛还没打完。"""
     st = fx["status"]
@@ -473,6 +598,8 @@ def settle_one(p: Dict[str, Any], fx: Dict[str, Any]) -> Optional[str]:
         return "void"
     if st not in _DONE[p["sport"]]:
         return None
+    if p["market"] == "combo":
+        return settle_combo(p, fx)
     sc = _scores(p, fx)
     if sc is None:
         return "void"
@@ -504,7 +631,7 @@ def settle_pending(limit: int = 60) -> Dict[str, int]:
     for p in rows:
         try:
             fx = next((f for d in (p["kickoff"].date().isoformat(), (p["kickoff"].date() + timedelta(days=1)).isoformat())
-                       for f in _fixtures(p["sport"], d) if f["id"] == p["fixture_id"]), None)
+                       for f in _fixtures(p["sport"], d) if f["id"] == p["fixture_id"] and (not p.get("fixture_src") or f["src"] == p["fixture_src"])), None)
         except PlanLimit:
             with get_db() as conn:
                 conn.cursor().execute("UPDATE tweet_picks SET result='void' WHERE id=%s", (p["id"],))
@@ -568,9 +695,72 @@ def describe_pending(limit: int = 25) -> Dict[str, int]:
     return res
 
 
+COMBO_SYSTEM = """你是体育投注玩法解析员。输入是若干个推荐, 每个有序号、主队、客队、项目、一句中文的玩法说明。把说明拆成"每个条件都要中才算中"的条件列表。
+每个条件: {"kind": "1x2"(胜平负/独赢) 或 "total"(大小球/大小分/总进球) 或 "btts"(双方进球) 或 "corners"(全场总角球),
+ "period": "full" 或 "h1"(半场/上半场), "scope": "match"(整场) 或 "home"(只算主队) 或 "away"(只算客队), 只有 total 用 scope,
+ "side": 1x2 填 "home"/"away"/"draw"(主队/客队按输入里给的主客队); total 和 corners 填 "over"/"under"; btts 填 "yes"/"no",
+ "line": total 和 corners 的线(数字, "大2球以上"= 大 1.5, "大3球以上"= 大 2.5, "2.5球以上"= 2.5); 其他填 null}
+说明里有任何一部分不能表示成上面这些条件(球员数据、单节、猜比分、让球、半场角球、牌、第一个进球等), 这个推荐整个填 null, 不要猜。篮球的"含加时"忽略。
+输出严格的 JSON: {"combos": {"序号": [条件, ...] 或 null, ...}}"""
+
+
+def parse_combos_pending(limit: int = 40) -> Dict[str, int]:
+    """把"系统判不了的玩法"里能拆成条件的(组合玩法、全场角球)转成可自动判定的; 拆不了的记成空串, 不反复重试。"""
+    ensure_tables()
+    res = {"rows": 0, "converted": 0}
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT id, sport, home, away, play_desc FROM tweet_picks WHERE status='unsupported' AND sport IN ('football','basketball') "
+                    "AND combo_json IS NULL AND play_desc IS NOT NULL AND play_desc<>'' LIMIT %s", (limit,))
+        rows = list(cur.fetchall() or [])
+    for i in range(0, len(rows), 15):
+        chunk = rows[i:i + 15]
+        lines = [f"序号 {r['id']}: 主队 {r['home']} 客队 {r['away']} 项目 {r['sport']} 玩法: {r['play_desc']}" for r in chunk]
+        try:
+            m = re.search(r"\{.*\}", _llm(COMBO_SYSTEM, "\n".join(lines)), re.S)
+            d = (json.loads(m.group(0)).get("combos") if m else None)
+            d = d if isinstance(d, dict) else {}
+        except Exception as e:  # noqa: BLE001
+            logger.info("组合玩法解析失败: %s", e)
+            continue
+        with get_db() as conn:
+            cur = conn.cursor()
+            for r in chunk:
+                legs = d.get(str(r["id"]))
+                ok = isinstance(legs, list) and legs
+                if ok:
+                    clean = []
+                    for lg in legs:
+                        if not isinstance(lg, dict):
+                            ok = False
+                            break
+                        k, per, side, line = lg.get("kind"), ("h1" if lg.get("period") == "h1" else "full"), lg.get("side"), _num(lg.get("line"))
+                        sp = lg.get("scope") if lg.get("scope") in ("match", "home", "away") else "match"
+                        if k == "1x2" and side in ("home", "away", "draw"):
+                            clean.append({"kind": k, "period": per, "side": side})
+                        elif k == "total" and side in ("over", "under") and line is not None:
+                            clean.append({"kind": k, "period": per, "scope": sp, "side": side, "line": line})
+                        elif k == "btts" and side in ("yes", "no"):
+                            clean.append({"kind": k, "period": per, "side": side})
+                        elif k == "corners" and side in ("over", "under") and line is not None and per == "full" and r["sport"] == "football":
+                            clean.append({"kind": k, "period": "full", "side": side, "line": line})
+                        else:
+                            ok = False
+                            break
+                    ok = ok and bool(clean)
+                if ok:       # 转成可判定: 重新对比赛(tries 清零), 比赛结束后自动出结果
+                    cur.execute("UPDATE tweet_picks SET market='combo', combo_json=%s, status='new', result='pending', tries=0, next_check=NULL WHERE id=%s",
+                                (json.dumps(clean, ensure_ascii=False), r["id"]))
+                    res["converted"] += 1
+                else:
+                    cur.execute("UPDATE tweet_picks SET combo_json='' WHERE id=%s", (r["id"],))
+                res["rows"] += 1
+    return res
+
+
 def process() -> Dict[str, Any]:
     out: Dict[str, Any] = {}
-    for name, fn in (("extract", extract_pending), ("describe", describe_pending), ("match", match_pending), ("settle", settle_pending)):
+    for name, fn in (("extract", extract_pending), ("describe", describe_pending), ("combo", parse_combos_pending), ("match", match_pending), ("settle", settle_pending)):
         try:
             out[name] = fn()
         except Exception:  # noqa: BLE001
@@ -584,6 +774,8 @@ _RES_ZH = {"hit": "命中", "hhit": "赢半", "push": "走水", "hmiss": "输半
 
 
 def pick_text(p: Dict[str, Any]) -> str:
+    if p["market"] == "combo":
+        return (p.get("play_desc") or "").strip() or "组合玩法"
     per = "半场 " if p["period"] == "h1" else ""
     team = {"home": p["home"], "away": p["away"]}
     if p["market"] == "total":

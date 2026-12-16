@@ -192,7 +192,7 @@ def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
     def sig(mk: Optional[str]) -> Optional[tuple]:
         if mk is None:
             return None
-        if p["status"] != "unsupported":
+        if p["status"] != "unsupported" and p["market"] != "combo":
             return (mk, p["market"], p["scope"], p["period"], p["side"], line)
         return (mk, "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))     # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
     return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _num(p["odds"]),
