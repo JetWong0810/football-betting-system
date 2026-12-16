@@ -135,6 +135,8 @@ def _combine(legs: List[Dict[str, Any]], slip_odds: Optional[float]) -> Tuple[st
     for l in live:
         m *= _multiplier(l["state"], l["odds"])
     states = [l["state"] for l in live]
+    if len(legs) == 2 and len(live) == 2 and any(x in WIN for x in states) and any(x in LOSS for x in states):
+        return "push", 1.0                              # 一张投注单/一条推荐里只有 2 个选择, 一赢一输 -> 算和(用户的规则)
     if "miss" in states:
         res = "miss"
     elif "hmiss" in states:
@@ -374,9 +376,9 @@ def account_detail(account: str, days: int = 0, sport: str = "", deleted: bool =
     nopush = [b for b in done if b["state"] != "push"]
     w, l = sum(1 for b in nopush if b["state"] in WIN), sum(1 for b in nopush if b["state"] in LOSS)
     sq = _streaks(["W" if b["state"] in WIN else "L" for b in nopush])
-    st = {**st, "sequence": [{"r": ("W" if b["state"] in WIN else ("L" if b["state"] in LOSS else "P")), "half": b["state"] in ("hhit", "hmiss"), "t": _bj(b["ts"])} for b in done][-40:],
+    st = {**st, "sequence": [{"r": ("W" if b["state"] in WIN else ("L" if b["state"] in LOSS else "P")), "half": b["state"] in ("hhit", "hmiss"), "t": _bj(b["ts"])} for b in done][-100:],
           "cur": sq["cur"], "maxLoss": sq["maxLoss"], "maxWin": sq["maxWin"],
-          "view": {"decided": w + l, "win": w, "loss": l, "rate": _rate(w, l), "profit": round(sum(b["mult"] - 1 for b in done) * stake, 1), "n": len(rows)}}
+          "view": {"decided": w + l, "win": w, "loss": l, "rate": _rate(w, l), "profit": round(sum(b["mult"] - 1 for b in done) * stake, 1), "n": len(rows), "seqTotal": len(done)}}
     return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig_name", "sig_fx", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
 
 
