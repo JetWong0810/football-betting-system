@@ -1,6 +1,9 @@
 <template>
   <view class="tw-page">
-    <view class="tw-top">
+    <view v-if="single" class="tw-top">
+      <view class="tw-title-row"><text class="tw-title">帖子详情</text><text class="tw-sub">@{{ account }}</text></view>
+    </view>
+    <view v-else class="tw-top">
       <view class="tw-title-row">
         <text class="tw-title">投注贴</text>
         <text class="tw-sub">只保留下单与投注建议 · 已译成中文 · 北京时间</text>
@@ -109,7 +112,7 @@
           </view>
         </view>
 
-        <view v-if="items.length" class="tw-state small">{{ done ? '已到最早的帖子' : (loading ? '加载中…' : '上滑加载更多') }}</view>
+        <view v-if="items.length && !single" class="tw-state small">{{ done ? '已到最早的帖子' : (loading ? '加载中…' : '上滑加载更多') }}</view>
         <view class="tw-foot">内容来自账号自己发布的帖子与图片,无法验证真假,仅供参考。</view>
       </view>
     </scroll-view>
@@ -132,6 +135,7 @@ const done = ref(false)
 const errText = ref('')
 const open = ref({})
 const sum = ref(null)
+const single = ref('')       // 从榜单明细点进来: 只看这一条帖子
 const dots = ref({})          // 账号 -> 有没看过的新帖
 let latest = {}               // 账号 -> 最新投注贴时间戳
 
@@ -224,6 +228,7 @@ async function loadLatest() {
 function pick(a) { account.value = a; done.value = false; load(true) }
 function more() { load(false) }
 async function onRefresh() {
+  if (single.value) { refreshing.value = true; await loadSingle(single.value); refreshing.value = false; return }
   refreshing.value = true
   done.value = false
   await loadLatest()
@@ -231,8 +236,24 @@ async function onRefresh() {
   refreshing.value = false
 }
 
+async function loadSingle(id) {
+  loading.value = true
+  errText.value = ''
+  try {
+    const p = await request({ url: `/api/tweets/post/${encodeURIComponent(id)}`, timeout: 20000 })
+    account.value = p.account
+    items.value = [p]
+    done.value = true
+  } catch (e) {
+    errText.value = '帖子没找到,可能已被清理'
+  } finally {
+    loading.value = false
+  }
+}
+
 onLoad(async (q) => {
   if (!requireAuth()) return
+  if (q && q.post) { single.value = decodeURIComponent(q.post); return loadSingle(single.value) }
   await loadLatest()
   const want = decodeURIComponent((q && q.account) || '')        // 从手机推送点进来: 直接定位到那个账号
   const first = want || Object.keys(latest).find((a) => dots.value[a])   // 否则有新帖的账号优先打开, 没有就默认第一个账号

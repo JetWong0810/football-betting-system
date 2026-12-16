@@ -109,6 +109,18 @@ def _leg_state(p: Dict[str, Any]) -> str:
     return "void" if p["result"] == "void" else p["result"]
 
 
+def _sane_odds(o: Optional[float], market: str) -> Optional[float]:
+    """模型读票面时会把 1.35 读成 135。普通玩法(胜平负/大小/让球/双方进球)赔率不会超过 20, 超过的当作小数点丢了(>=100 就除 100), 还不合理就不用。组合玩法放宽到 100。"""
+    if not o or o <= 1:
+        return None
+    cap = 100 if market in ("combo", "other") else 20
+    if o <= cap:
+        return o
+    if o >= 100 and 1 < o / 100 <= cap:
+        return round(o / 100, 3)
+    return None
+
+
 def _multiplier(res: str, odds: Optional[float]) -> float:
     o = odds if odds and odds > 1 else DEFAULT_ODDS
     return {"hit": o, "hhit": 1 + 0.5 * (o - 1), "push": 1.0, "hmiss": 0.5, "miss": 0.0}[res]
@@ -195,7 +207,7 @@ def _leg_dict(p: Dict[str, Any]) -> Dict[str, Any]:
         if p["status"] != "unsupported" and p["market"] != "combo":
             return (mk, p["market"], p["scope"], p["period"], p["side"], line)
         return (mk, "other", _num(p["odds"]) or re.sub(r"\s+", "", desc))     # 说明文字是模型写的, 同一注可能措辞不同, 所以有赔率时按赔率认重复
-    return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _num(p["odds"]),
+    return {"match": f"{p['home']} vs {p['away']}", "text": pick_text(p) if p["status"] != "unsupported" else (desc or "其他玩法"), "odds": _sane_odds(_num(p["odds"]), p["market"]),
             "score": sc, "state": st, "stateZh": ("比赛无效" if st == "void" else _ZH.get(st, st)), "sport": p["sport"], "ko": p["kickoff"], "koBj": __import__("tweet_picks").ko_bj(p),
             "_key": nk, "_fx": fk, "_sig": sig(nk), "_sigfx": sig(fk)}
 
@@ -357,6 +369,14 @@ def account_detail(account: str, days: int = 0, sport: str = "", deleted: bool =
     now = datetime.utcnow()
     rows = [b for b in bets if (not days or b["ts"] >= now - timedelta(days=days)) and (not sport or b["sport"] == sport) and (not deleted or b["deleted"])]
     rows.sort(key=lambda b: b["ts"], reverse=True)
+    # 盘路/连胜连输/命中率按当前筛选(时间范围+项目)重新算, 顶部大数字仍是整体的 7天/30天/全部
+    done = sorted([b for b in rows if b["state"] in RESULTS], key=lambda b: b["ts"])
+    nopush = [b for b in done if b["state"] != "push"]
+    w, l = sum(1 for b in nopush if b["state"] in WIN), sum(1 for b in nopush if b["state"] in LOSS)
+    sq = _streaks(["W" if b["state"] in WIN else "L" for b in nopush])
+    st = {**st, "sequence": [{"r": ("W" if b["state"] in WIN else ("L" if b["state"] in LOSS else "P")), "half": b["state"] in ("hhit", "hmiss"), "t": _bj(b["ts"])} for b in done][-40:],
+          "cur": sq["cur"], "maxLoss": sq["maxLoss"], "maxWin": sq["maxWin"],
+          "view": {"decided": w + l, "win": w, "loss": l, "rate": _rate(w, l), "profit": round(sum(b["mult"] - 1 for b in done) * stake, 1), "n": len(rows)}}
     return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig_name", "sig_fx", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
 
 

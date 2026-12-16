@@ -77,6 +77,15 @@ def rank_account(account: str, days: int = 0, sport: str = "", deleted: int = 0,
     return tweet_rank.account_detail(account, max(0, min(days, 365)), sport, bool(deleted))
 
 
+@router.get("/post/{post_id}")
+def one_post(post_id: str, user_id: int = Depends(require_auth)):
+    import tweet_feed
+    rows = tweet_feed.list_posts(post_id=post_id, limit=1)
+    if not rows:
+        raise HTTPException(status_code=404, detail="帖子不存在")
+    return rows[0]
+
+
 @router.get("/summary")
 def summary(account: Optional[str] = None, user_id: int = Depends(require_auth)):
     import tweet_picks

@@ -16,6 +16,11 @@
       <view v-if="st && st.sequence.length" class="ac-seq">
         <text v-for="(s, k) in st.sequence" :key="k" class="ac-dot" :class="[s.r, { half: s.half, last: k === st.sequence.length - 1 }]">{{ SEQ[s.r] }}</text>
       </view>
+      <view v-if="st && st.view" class="ac-view">
+        <text class="ac-view-t">{{ rangeLabel }}</text>
+        <text v-if="st.view.decided" class="ac-view-v">{{ st.view.win }}赢{{ st.view.loss }}输 · 命中率 <text :class="st.view.rate >= 50 ? 'up' : 'down'">{{ st.view.rate }}%</text> · 盈亏 <text :class="st.view.profit >= 0 ? 'up' : 'down'">{{ (st.view.profit > 0 ? '+' : '') + st.view.profit }}</text></text>
+        <text v-else class="ac-view-v">这个范围内还没有已出结果的投注</text>
+      </view>
       <view v-if="st" class="ac-strk">
         <text class="ac-pill" :class="st.cur && st.cur.type === 'W' ? 'up' : 'down'">当前{{ curText(st.cur) }}</text>
         <text class="ac-pill down">最长连输 {{ st.maxLoss }}</text>
@@ -41,7 +46,7 @@
         <view v-else-if="errText" class="ac-state">{{ errText }}</view>
         <view v-else-if="!bets.length" class="ac-state">这个范围内还没有投注</view>
 
-        <view v-for="b in bets" :key="b.postId + b.betKey" class="ac-card" :class="{ warn: b.state === 'manual', gone: b.deleted, void: b.state === 'void' }">
+        <view v-for="b in bets" :key="b.postId + b.betKey" class="ac-card" :class="{ warn: b.state === 'manual', gone: b.deleted, void: b.state === 'void' }" @tap="openPost(b)">
           <view class="ac-row1">
             <text class="ac-time">{{ b.time }}</text>
             <text v-if="b.legs.length > 1" class="ac-tag">串关</text>
@@ -58,7 +63,8 @@
             <text class="ac-leg-c" :class="'st-' + l.state">{{ l.stateZh }}</text>
           </view>
           <view class="ac-act">
-            <text class="ac-btn" :class="{ pri: needs(b) }" @tap="settle(b)">{{ needs(b) ? '去结算' : '修改结算' }}</text>
+            <text class="ac-btn go" @tap.stop="openPost(b)">查看帖子</text>
+            <text class="ac-btn" :class="{ pri: needs(b) }" @tap.stop="settle(b)">{{ needs(b) ? '去结算' : '修改结算' }}</text>
           </view>
         </view>
         <view class="ac-note">一张投注单的多场算一次投注;同一场的多个玩法是"且",全部猜中才算赢。被作者删除的帖子照常保留、计入统计并标"已删除";同一投注重复发布、赛后转发只算最早一次;赛后发布的不显示。手动结算优先于自动判定;作废的投注不参与任何统计。</view>
@@ -68,7 +74,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { requireAuth } from '@/utils/auth'
 import { request } from '@/utils/http'
@@ -91,6 +97,8 @@ const PICK_KEYS = [...RES_KEYS, 'void']
 const tier = (r) => (r === null || r === undefined ? { c: '#94a3b8' } : r >= 65 ? { c: '#dc2626' } : r >= 50 ? { c: '#d97706' } : { c: '#16a34a' })
 const curText = (c) => (c ? (c.type === 'W' ? '连赢 ' : '连输 ') + c.len : ' -')
 const needs = (b) => b.state === 'manual' || b.state === 'pending'
+const rangeLabel = computed(() => (days.value ? `近${days.value}天` : '全部时间') + (sport.value === 'football' ? ' · 足球' : sport.value === 'basketball' ? ' · 篮球' : '') + (onlyDel.value ? ' · 已删除' : ''))
+const openPost = (b) => uni.navigateTo({ url: `/pages/tweets/list?post=${encodeURIComponent(b.postId)}` })
 const done = (s) => RES_KEYS.includes(s)
 
 async function load() {
@@ -185,7 +193,11 @@ onLoad((q) => {
 .ac-leg-ko { font-size: 20rpx; color: #0f766e; }
 .ac-leg-s { font-size: 20rpx; color: #94a3b8; }
 .ac-leg-c { margin-left: auto; font-size: 21rpx; font-weight: 700; color: #94a3b8; &.st-hit, &.st-hhit { color: #dc2626; } &.st-miss, &.st-hmiss { color: #16a34a; } &.st-manual, &.st-pending { color: #b45309; } }
-.ac-act { display: flex; justify-content: flex-end; margin-top: 12rpx; }
+.ac-act { display: flex; justify-content: flex-end; gap: 12rpx; margin-top: 12rpx; }
+.ac-btn.go { color: #0f766e; border-color: #99f6e4; background: #f0fdfa; }
+.ac-view { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4rpx 14rpx; margin-top: 16rpx; padding: 10rpx 16rpx; background: #f8fafc; border-radius: 6rpx; }
+.ac-view-t { font-size: 20rpx; font-weight: 700; color: #0f766e; }
+.ac-view-v { font-size: 21rpx; color: #64748b; .up { color: #dc2626; font-weight: 700; } .down { color: #16a34a; font-weight: 700; } }
 .ac-btn { font-size: 21rpx; font-weight: 600; color: #64748b; padding: 5rpx 20rpx; border-radius: 6rpx; border: 1rpx solid #e2e8f0; background: #fff; &.pri { font-size: 24rpx; font-weight: 700; color: #fff; background: #0d9488; border-color: #0d9488; padding: 8rpx 34rpx; box-shadow: 0 2rpx 8rpx rgba(13, 148, 136, 0.35); } }
 .ac-note { margin-top: 12rpx; padding: 0 6rpx; font-size: 19rpx; color: #94a3b8; line-height: 1.7; }
 </style>

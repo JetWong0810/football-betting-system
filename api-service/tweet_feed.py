@@ -698,14 +698,17 @@ def _img_item(x: Any, account: str = "") -> Dict[str, Any]:
     return {"zh": x or "", "slip": None}                  # 早期只存了一句话
 
 
-def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None, bet_only: bool = True) -> List[Dict[str, Any]]:
+def list_posts(account: Optional[str] = None, limit: int = 30, before: Optional[str] = None, bet_only: bool = True, post_id: Optional[str] = None) -> List[Dict[str, Any]]:
     ensure_tables()
     sql = "SELECT post_id, account, posted_at, text_orig, text_zh, image_zh, image_n, translated_at, deleted_at, manual_result FROM tweet_posts WHERE 1=1"
     args: List[Any] = []
     if account:
         sql += " AND account=%s"
         args.append(account)
-    if bet_only:
+    if post_id:
+        sql += " AND post_id=%s"
+        args.append(post_id)
+    elif bet_only:
         sql += " AND is_bet=1"                                    # 默认只看投注/下单帖; 还没判断的(NULL)先不显示
     if before:
         sql += " AND post_id<%s"
