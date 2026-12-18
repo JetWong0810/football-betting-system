@@ -62,9 +62,9 @@
 
       <!-- 快捷操作 -->
       <view class="actions-row">
-        <view class="action-card" @tap="goPredict">
-          <text class="action-label">去预测</text>
-          <text class="action-desc">选赛分析</text>
+        <view class="action-card" @tap="goArticleRank">
+          <text class="action-label">公众号榜</text>
+          <text class="action-desc">文章推荐命中排行</text>
         </view>
         <view class="action-card" @tap="goBd">
           <text class="action-label">北单比赛</text>
@@ -282,8 +282,8 @@ const drawdownLevel = computed(() => {
   return 'safe'
 })
 
-function goPredict() {
-  uni.navigateTo({ url: '/pages/predict/predict' })
+function goArticleRank() {
+  uni.navigateTo({ url: '/pages/articles/stats' })
 }
 
 const tweetsDot = ref(false)
