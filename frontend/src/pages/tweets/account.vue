@@ -13,8 +13,13 @@
           <view class="ac-cell"><text class="ac-v" :class="st.all.profit >= 0 ? 'up' : 'down'">{{ (st.all.profit > 0 ? '+' : '') + st.all.profit }}</text><text class="ac-k">每注{{ st.stake }}盈亏</text></view>
         </view>
       </view>
-      <view v-if="st && st.sequence.length" class="ac-seq">
-        <text v-for="(s, k) in st.sequence" :key="k" class="ac-dot" :class="[s.r, { half: s.half, last: k === st.sequence.length - 1 }]">{{ SEQ[s.r] }}</text>
+      <view v-if="st && st.sequence.length" class="ac-seqwrap">
+        <view class="ac-seq">
+          <text v-for="(s, k) in seqShown" :key="k" class="ac-dot" :class="[s.r, { half: s.half, last: k === seqShown.length - 1 }]">{{ SEQ[s.r] }}</text>
+        </view>
+        <view v-if="st.sequence.length > SEQ_ROW" class="ac-seqtog" @tap="toggleSeq">
+          <text>{{ seqOpen ? '收起' : '展开全部 ' + st.sequence.length + ' 场' }}</text>
+        </view>
       </view>
       <view v-if="st && st.view" class="ac-view">
         <text class="ac-view-t">{{ rangeLabel }}</text>
@@ -89,6 +94,18 @@ const loading = ref(false)
 const refreshing = ref(false)
 const errText = ref('')
 const SEQ = { W: '赢', L: '输', P: '和' }
+const SEQ_ROW = 16
+let seqPref = false
+try { seqPref = uni.getStorageSync('ac_seq_open') === '1' } catch (e) { /* 取不到就用默认收起 */ }
+const seqOpen = ref(seqPref)
+const seqShown = computed(() => {
+  const a = (st.value && st.value.sequence) || []
+  return seqOpen.value ? a : a.slice(-SEQ_ROW)
+})
+function toggleSeq() {
+  seqOpen.value = !seqOpen.value
+  try { uni.setStorageSync('ac_seq_open', seqOpen.value ? '1' : '0') } catch (e) { /* ignore */ }
+}
 const RANGES = [{ d: 7, n: '7天' }, { d: 30, n: '30天' }, { d: 0, n: '全部' }]
 const SPORTS = [{ s: '', n: '全部' }, { s: 'football', n: '足球' }, { s: 'basketball', n: '篮球' }]
 const RES_KEYS = ['hit', 'hhit', 'push', 'hmiss', 'miss']
@@ -157,7 +174,9 @@ onLoad((q) => {
 .ac-cell { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .ac-v { font-size: 28rpx; font-weight: 700; color: #1e293b; &.up { color: #dc2626; } &.down { color: #16a34a; } }
 .ac-k { font-size: 18rpx; color: #94a3b8; margin-top: 8rpx; white-space: nowrap; }
-.ac-seq { display: flex; flex-wrap: wrap; gap: 8rpx; margin-top: 22rpx; }
+.ac-seq { display: flex; flex-wrap: wrap; gap: 8rpx; }
+.ac-seqwrap { margin-top: 22rpx; }
+.ac-seqtog { margin-top: 12rpx; font-size: 22rpx; color: #0f9488; font-weight: 600; text-align: center; padding: 8rpx 0; background: #f8fafc; border-radius: 6rpx; }
 .ac-dot { width: 34rpx; height: 34rpx; line-height: 34rpx; text-align: center; border-radius: 6rpx; font-size: 19rpx; font-weight: 700; box-sizing: border-box;
   &.W { color: #dc2626; background: #fef2f2; } &.L { color: #16a34a; background: #f0fdf4; } &.P { color: #64748b; background: #f1f5f9; }
   &.last.W { color: #fff; background: #dc2626; } &.last.L { color: #fff; background: #16a34a; } &.last.P { color: #fff; background: #94a3b8; }
