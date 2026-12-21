@@ -354,6 +354,53 @@ def _bj(ts: datetime) -> str:
     return (ts + timedelta(hours=8)).strftime("%m-%d %H:%M")
 
 
+_POST_ZH = {"hit": "全中", "miss": "有失", "pending": "待定", "push": "和", "void": "作废"}
+
+
+def _post_state(win: int, loss: int, push: int, pend: int, man: int) -> str:
+    if loss:
+        return "miss"
+    if pend or man:
+        return "pending"
+    if win:
+        return "hit"
+    if push:
+        return "push"
+    return "void"
+
+
+def _post_item(pid: str, g: List[Dict[str, Any]]) -> Dict[str, Any]:
+    w = sum(1 for b in g if b["state"] in WIN)
+    l = sum(1 for b in g if b["state"] in LOSS)
+    ps = sum(1 for b in g if b["state"] == "push")
+    pe = sum(1 for b in g if b["state"] == "pending")
+    mn = sum(1 for b in g if b["state"] == "manual")
+    vd = sum(1 for b in g if b["state"] == "void")
+    st = _post_state(w, l, ps, pe, mn)
+    post_dt = g[0]["posted"]
+    return {"postId": pid, "time": _bj(post_dt), "ts": calendar.timegm(post_dt.timetuple()), "n": len(g) - vd,
+            "win": w, "loss": l, "push": ps, "pending": pe, "manual": mn, "state": st, "stateZh": _POST_ZH[st],
+            "deleted": any(b["deleted"] for b in g)}
+
+
+def _post_rollup(rows: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """按帖子(同一条帖子的多场比赛)聚合: 每条帖子命中/未中几场, 整帖是全中/有失/待定。"""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for b in rows:
+        groups.setdefault(b["postId"], []).append(b)
+    items = [_post_item(pid, g) for pid, g in groups.items()]
+    items.sort(key=lambda x: x["ts"], reverse=True)
+    out = {"n": len(items), "multi": sum(1 for x in items if x["n"] > 1),
+           "hit": sum(1 for x in items if x["state"] == "hit"), "miss": sum(1 for x in items if x["state"] == "miss"),
+           "pending": sum(1 for x in items if x["state"] == "pending"), "push": sum(1 for x in items if x["state"] == "push"),
+           "win": sum(x["win"] for x in items), "loss": sum(x["loss"] for x in items),
+           "legPush": sum(x["push"] for x in items), "legPending": sum(x["pending"] for x in items),
+           "legManual": sum(x["manual"] for x in items)}
+    out["rate"] = _rate(out["hit"], out["miss"])
+    out["avg"] = round(sum(x["n"] for x in items) / out["n"], 1) if out["n"] else 0
+    return out, items
+
+
 def rank(stake: float = 100.0) -> List[Dict[str, Any]]:
     """各账号一张卡: 7 天命中率排序(没有判定的排后面, 同率按判定场数多的在前)。"""
     import tweet_feed
@@ -376,10 +423,13 @@ def account_detail(account: str, days: int = 0, sport: str = "", deleted: bool =
     nopush = [b for b in done if b["state"] != "push"]
     w, l = sum(1 for b in nopush if b["state"] in WIN), sum(1 for b in nopush if b["state"] in LOSS)
     sq = _streaks(["W" if b["state"] in WIN else "L" for b in nopush])
+    post_sum, _ = _post_rollup(rows)
+    _, post_items = _post_rollup(rows[:300])
     st = {**st, "sequence": [{"r": ("W" if b["state"] in WIN else ("L" if b["state"] in LOSS else "P")), "half": b["state"] in ("hhit", "hmiss"), "t": _bj(b["ts"])} for b in done][-100:],
-          "cur": sq["cur"], "maxLoss": sq["maxLoss"], "maxWin": sq["maxWin"],
+          "cur": sq["cur"], "maxLoss": sq["maxLoss"], "maxWin": sq["maxWin"], "post": post_sum,
           "view": {"decided": w + l, "win": w, "loss": l, "rate": _rate(w, l), "profit": round(sum(b["mult"] - 1 for b in done) * stake, 1), "n": len(rows), "seqTotal": len(done)}}
-    return {"account": account, "stats": st, "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig_name", "sig_fx", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
+    return {"account": account, "stats": st, "posts": post_items,
+            "bets": [{**{k: v for k, v in b.items() if k not in ("ts", "mult", "sig_name", "sig_fx", "posted")}, "time": _bj(b["ts"]), "ts": calendar.timegm(b["ts"].timetuple())} for b in rows[:300]]}
 
 
 def account_summary(account: Optional[str] = None, stake: float = 100.0) -> Dict[str, Any]:
