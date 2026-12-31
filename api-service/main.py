@@ -62,6 +62,8 @@ from bd_router import router as bd_router  # noqa: E402
 app.include_router(bd_router)
 from wx_articles.router import router as wx_router  # noqa: E402
 app.include_router(wx_router)
+from vzhan.router import router as vzhan_router  # noqa: E402
+app.include_router(vzhan_router)
 
 
 @app.on_event("startup")
